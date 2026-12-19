@@ -100,7 +100,7 @@ remove_ours() {
 
 if [ -n "$UNINSTALL" ]; then
   if command -v uv >/dev/null 2>&1; then
-    remove_alias "$(uv tool dir --bin 2>/dev/null || echo "$BIN")"
+    remove_alias "$(python3 -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$(uv tool dir --bin 2>/dev/null || echo "$BIN")")"
     if uv tool list 2>/dev/null | grep -q '^trochia '; then uv tool uninstall trochia && say "removed uv tool trochia"; fi
   fi
   remove_alias "$BIN"
@@ -129,7 +129,7 @@ if [ -z "$NO_CLI" ]; then
     if [ -n "$SRC" ]; then target="$SRC"; else target="git+https://github.com/$REPO@$REF"; fi
     remove_shim
     uv tool install --force --quiet "$target"
-    UVBIN=$(uv tool dir --bin 2>/dev/null || echo "$HOME/.local/bin")
+    UVBIN=$(python3 -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$(uv tool dir --bin 2>/dev/null || echo "$HOME/.local/bin")")
     say "installed with uv tool ($target): $UVBIN/trochia"
     install_alias "$UVBIN/trochia" "$UVBIN"
     case ":$PATH:" in *":$UVBIN:"*) ;; *) say "note: add $UVBIN to PATH" ;; esac
