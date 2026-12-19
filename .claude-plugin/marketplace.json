@@ -1,0 +1,16 @@
+{
+  "name": "agent-bus",
+  "description": "agent-bus: local coordination bus for coding agents",
+  "owner": {
+    "name": "umgbhalla",
+    "url": "https://github.com/umgbhalla"
+  },
+  "plugins": [
+    {
+      "name": "agent-bus",
+      "source": "./",
+      "description": "Chat, claims, shared background runs and serialized merges between local coding agents (skill + /agent-bus:bus command + bus CLI)",
+      "category": "productivity"
+    }
+  ]
+}

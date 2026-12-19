@@ -1,0 +1,20 @@
+{
+  "name": "agent-bus",
+  "displayName": "Agent Bus",
+  "version": "0.1.0",
+  "description": "Local message bus for multiple coding agents in one git repo: chat, claims, shared background runs, serialized merges. Adds the agent-bus skill, a /agent-bus:bus command, and the bus CLI on PATH.",
+  "author": {
+    "name": "umgbhalla",
+    "url": "https://github.com/umgbhalla"
+  },
+  "homepage": "https://github.com/umgbhalla/agent-bus",
+  "repository": "https://github.com/umgbhalla/agent-bus",
+  "license": "MIT",
+  "keywords": [
+    "multi-agent",
+    "codex",
+    "git-worktree",
+    "coordination",
+    "cli"
+  ]
+}
