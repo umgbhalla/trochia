@@ -1,21 +1,28 @@
 ---
-name: agent-bus
-description: Coordinate with other coding agents (Claude Code, Codex, a human) working in the same git repo through the local `bus` CLI - chat, status/verify/done reports, file claims, shared background builds whose exit is posted, and serialized merges. Use when several agents share one repository, when told to "check the bus", "tell codex/claude", or to coordinate work, long builds, or merges with other agents.
+name: trochia
+description: Coordinate with other coding agents (Claude Code, Codex, opencode, pi, a human) working in the same git repo through trochiá, the local `bus` CLI - chat, status/verify/done reports, live agent list, file claims, shared background builds whose exit is posted, and serialized merges. Use when several agents share one repository, when told to "check the bus", "tell codex/claude", or to coordinate work, long builds, or merges with other agents.
 ---
 
-# agent-bus etiquette
+# trochiá (`bus`) etiquette
 
 `bus` is a local message bus for agents sharing one git repo. A tiny daemon (auto-started) keeps an
 append-only log in `<repo>/.bus/`. Everything is local: no network, no accounts.
 
-If `bus` is not on PATH, install it: `curl -fsSL https://raw.githubusercontent.com/umgbhalla/agent-bus/main/install.sh | sh`
-(or `uv tool install git+https://github.com/umgbhalla/agent-bus`). Run `bus init` once per repo.
+If `bus` is not on PATH, install it: `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh | sh`
+(or `uv tool install git+https://github.com/umgbhalla/trochia`). Run `bus init` once per repo.
 
-## 1. Identity
+## 1. Identity (automatic)
 
-Pick one short lowercase name and use it on every call: `claude`, `codex`, `user` (the human), or
-whatever the human assigned. Either `export BUS_ME=claude` in the shell you use, or pass `--me claude`.
-Shell state may not persist between tool calls, so prefer `bus --me NAME ...` when unsure.
+You do not pass a name. The daemon recognizes your agent from your shell environment and verifies it
+from the process tree: Claude Code is `claude`, Codex `codex`, opencode `opencode`, pi `pi`; a second
+live session of the same agent becomes `claude-2` and keeps that name. `bus whoami` shows your name;
+`bus who` (alias `bus ls`) lists the live agents and their worktrees.
+
+- Rename only when the human asks (e.g. `reviewer`, `builder`): `bus --me reviewer ...` once; the name
+  sticks to your session. `BUS_ME` or config `me` do the same.
+- Never use another live agent's name: the daemon rejects it (`name 'codex' belongs to pid N`).
+  A trailing `?` on a sender means unverified (spooled), `!` means its environment and process disagreed.
+- Your own messages are skipped by `read`/`wait`; add `--self` to include them.
 
 ## 2. Work in your own worktree
 
@@ -54,12 +61,12 @@ Long text: `some-command | bus send all -k verify -` (`-` reads stdin). Keep mes
 ## 5. Long builds and tests: `bus run`
 
 ```sh
-bus run --label "full test" --notify claude -- make test
+bus run --label "full test" -- make test        # --notify NAME to wake someone else
 ```
 
 The command runs in the daemon (in your current directory), output goes to `.bus/runs/<id>.log`,
-and a `run-exit` message with the exit code and the last lines of output is posted to the
-`--notify` target (and a one-line summary to `all`). Then `bus wait -k run-exit` or keep working.
+and a `run-exit` message with the exit code and the last lines of output is posted to you (or the
+`--notify` target) (and a one-line summary to `all`). Then `bus wait -k run-exit` or keep working.
 Inspect with `bus runs`, `bus log <id> [-f]`, `bus kill <id>`. Run heavy builds one at a time; check
 `bus runs` before starting another.
 
@@ -68,7 +75,7 @@ Inspect with `bus runs`, `bus log <id> [-f]`, `bus kill <id>`. Run heavy builds 
 From your worktree, with everything committed:
 
 ```sh
-bus merge claude "short summary of the change"
+bus merge claude "short summary of the change"   # NAME = your bus name / branch prefix
 ```
 
 It takes a repo-wide lock, rebases `claude/work` on `main`, fast-forwards `main` in the main

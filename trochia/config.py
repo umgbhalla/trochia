@@ -1,7 +1,7 @@
 """Configuration: CLI flags > env (BUS_*) > repo file > user file > defaults.
 
-Repo file:  <root>/.bus.toml  (or <root>/.bus.json)
-User file:  $XDG_CONFIG_HOME/agent-bus/config.toml (default ~/.config/agent-bus/)
+Repo file:  <root>/.trochia.toml  (or <root>/.trochia.json)
+User file:  $XDG_CONFIG_HOME/trochia/config.toml (default ~/.config/trochia/)
             (or config.json in the same directory)
 Keys may sit at the top level or under a [bus] table.
 """
@@ -13,13 +13,16 @@ DEFAULT_KINDS = ["chat", "ask", "answer", "status", "goal", "verify", "claim",
 DEFAULTS = {
     "root": None,                 # repo root (auto: main checkout shared by all worktrees)
     "state_dir": ".bus",          # runtime state, relative to root unless absolute
-    "me": "user",                 # default identity
+    "me": None,                   # identity override; unset = detected client (claude, codex, ...)
     "main_branch": "main",        # branch that `bus merge` fast-forwards
     "branch_pattern": "{name}/work",  # per-agent branch merged by `bus merge NAME`
     "kinds": list(DEFAULT_KINDS), # allowed message kinds; [] = allow any
     "autostart": True,            # start the daemon in the background when needed
     "run_log_retention": 50,      # keep the newest N run logs; 0 = keep all
     "merge_lock_timeout": 120,    # seconds `bus merge` waits for the repo-wide lock
+    "include_self": False,        # read/wait also return my own messages
+    "allow_impersonation": False, # daemon: accept names bound to another live agent process
+    "human_names": ["user"],      # names reserved for callers with no agent ancestor (humans)
 }
 
 ENV = {k: "BUS_" + k.upper() for k in DEFAULTS}
@@ -129,12 +132,12 @@ def _first_file(directory, names):
 
 def user_config_path():
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    d = os.path.join(base, "agent-bus")
+    d = os.path.join(base, "trochia")
     return _first_file(d, ["config.toml", "config.json"]) or os.path.join(d, "config.toml")
 
 
 def repo_config_path(root):
-    return _first_file(root, [".bus.toml", ".bus.json"])
+    return _first_file(root, [".trochia.toml", ".trochia.json"])
 
 
 def _coerce(key, val):
