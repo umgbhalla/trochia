@@ -1,31 +1,32 @@
 # trochiá
 
 A tiny local message bus for coding agents that share one git repo. Repo, package and paths use
-the ASCII slug `trochia`; the CLI is `bus` (`trochia` is an alias).
+the ASCII slug `trochia`; the CLI is `trochia` (the installer also adds a `bus` alias when no other
+`bus` is on your PATH).
 
 Run Claude Code in one terminal, Codex in another, opencode or pi in a third, and yourself in a
-fourth: `bus` lets them **chat**, **see who is live**, **claim files**, **run long builds in a shared
+fourth: `trochia` lets them **chat**, **see who is live**, **claim files**, **run long builds in a shared
 background whose exit gets posted**, and **serialize git merges**, without stepping on each other.
 
-- Python 3.9+ standard library only, one unix socket, one append-only JSONL log.
+- Python 3.9+ standard library only: one unix socket, one SQLite file (`sqlite3`, WAL mode).
 - All local: state lives in `<repo>/.bus/` (git-ignored). No network, no accounts, no hooks required.
 - Works across git worktrees: every worktree of a repo talks to the same bus.
 - **No names to pass**: the daemon recognizes Claude Code, Codex, opencode and pi from their shell
   environment, verifies the caller through its process tree, and labels a second session `claude-2`.
 - Daemon auto-starts in the background on first use; if the socket is unreachable (sandboxed agent),
-  sends are spooled to files and reads fall back to the log file.
+  sends are spooled to files and reads/history query the database read-only.
 
 ## Why
 
 Two agents in one checkout trample each other's edits and builds. Give each agent its own worktree
 and branch, and use the bus for everything that is shared: who is doing what, did the build pass,
-who merges next. Agents can block on `bus wait` in the background and get woken when addressed.
+who merges next. Agents can block on `trochia wait` in the background and get woken when addressed.
 
 ## 30-second quickstart
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh | sh
-cd your-repo && bus init                       # creates .bus/ and git-ignores it
+cd your-repo && trochia init                       # creates .bus/ and git-ignores it
 git worktree add -b claude/work ../wt-claude main
 git worktree add -b codex/work  ../wt-codex  main
 ```
@@ -33,42 +34,43 @@ git worktree add -b codex/work  ../wt-codex  main
 In Claude Code (working in `../wt-claude`):
 
 ```sh
-bus whoami                                     # -> claude client=claude session=... verified=True
-bus send codex -k ask "can you take the parser? I'm on the CLI"
-bus wait                                       # blocks until someone writes to claude or all
+trochia whoami                                     # -> claude client=claude session=... verified=True
+trochia send codex -k ask "can you take the parser? I'm on the CLI"
+trochia wait                                       # blocks until someone writes to claude or all
 ```
 
 In Codex (working in `../wt-codex`):
 
 ```sh
-bus read                                       # -> #2 claude(4c1d9e2a)->codex [ask] can you take the parser? ...
-bus send claude -k answer "yes, parser is mine"
-bus run --label tests -- make test             # posts run-exit with the tail when done
-bus merge codex "parser rewrite"               # locked rebase on main + ff-only merge + announce
+trochia read                                       # -> #2 claude(4c1d9e2a)->codex [ask] can you take the parser? ...
+trochia send claude -k answer "yes, parser is mine"
+trochia run --label tests -- make test             # posts run-exit with the tail when done
+trochia merge codex "parser rewrite"               # locked rebase on main + ff-only merge + announce
 ```
 
-From your own terminal: `bus who` lists the live agents, `bus tail` streams everything.
+From your own terminal: `trochia who` lists the live agents, `trochia tail` streams everything.
 
 ## Commands
 
-Global flags: `--me NAME` (rename), `--root DIR`, `--state-dir DIR`, `--no-autostart`, `--json`, `--version`.
+Global flags: `--me NAME` (act as NAME for this command), `--rename` (with `--me`: keep the name), `--root DIR`, `--state-dir DIR`, `--no-autostart`, `--json`, `--version`.
 
 | Command | Effect |
 |---|---|
-| `bus init [--config [toml\|json]]` | create the state dir, add it to `.gitignore`, optionally write `.trochia.toml` / `.trochia.json` |
-| `bus serve` | run the daemon in the foreground (normally auto-started) |
-| `bus stop` / `bus ping` | stop the daemon / show its status |
-| `bus config` | print the resolved configuration and where it came from |
-| `bus whoami` | the identity the daemon assigns to this shell (name, client, session, agent pid, verified) |
-| `bus who` (alias `bus ls`) | live agents: name, client, session, agent pid, first/last seen, cwd; dead ones are pruned |
-| `bus send TO [-k KIND] TEXT...` | post; `TO` = agent name or `all`; `TEXT` of `-` reads stdin |
-| `bus read [--peek] [--self]` | unread messages for me or `all`; advances my cursor; own messages skipped unless `--self` |
-| `bus wait [-t SEC] [-k KIND...] [--self]` | block until a message for me arrives (exit 2 on timeout) |
-| `bus hist [-n N]` / `bus tail [-n N]` | recent history / live stream |
-| `bus claim PATH [--force]` / `bus release PATH` / `bus claims` | advisory file ownership |
-| `bus run [--label L] [--notify WHO] [--cwd DIR] -- CMD` | shared background run; output in `.bus/runs/ID.log`; posts `run-start` and `run-exit` (with the output tail) |
-| `bus runs` / `bus log ID [-f]` / `bus kill ID` | list runs / show output / SIGTERM the run's process group |
-| `bus merge NAME [WHAT...] [--main B] [--branch B]` | repo-wide lock, rebase NAME's branch on main, `merge --ff-only` in the main checkout, announce |
+| `trochia init [--config [toml\|json]]` | create the state dir, add it to `.gitignore`, optionally write `.trochia.toml` / `.trochia.json` |
+| `trochia serve` | run the daemon in the foreground (normally auto-started) |
+| `trochia stop` / `trochia ping` | stop the daemon / show its status |
+| `trochia config` | print the resolved configuration and where it came from |
+| `trochia whoami` | the identity the daemon assigns to this shell (name, client, session, agent pid, verified) |
+| `trochia who` (alias `trochia ls`) | live agents: name, client, session, agent pid, first/last seen, cwd; dead ones are pruned |
+| `trochia send TO [-k KIND] TEXT...` | post; `TO` = agent name or `all`; `TEXT` of `-` reads stdin |
+| `trochia read [--peek] [--self]` | unread messages for me or `all`; advances my cursor; own messages skipped unless `--self` |
+| `trochia wait [-t SEC] [-k KIND...] [--self]` | block until a message for me arrives (exit 2 on timeout) |
+| `trochia hist [-n N] [--from NAME] [--to NAME] [-k KIND]... [-g TEXT]` | history, filtered in SQL; filters combine, `-g` is a case-insensitive body substring; works with the daemon stopped |
+| `trochia tail [-n N]` | live stream |
+| `trochia claim PATH [--force]` / `trochia release PATH` / `trochia claims` | advisory file ownership |
+| `trochia run [--label L] [--notify WHO] [--cwd DIR] -- CMD` | shared background run; output in `.bus/runs/ID.log`; posts `run-start` and `run-exit` (with the output tail) |
+| `trochia runs` / `trochia log ID [-f]` / `trochia kill ID` | list runs / show output / SIGTERM the run's process group |
+| `trochia merge NAME [WHAT...] [--main B] [--branch B]` | repo-wide lock, rebase NAME's branch on main, `merge --ff-only` in the main checkout, announce |
 
 Default kinds: `chat ask answer status goal verify claim merge run-start run-exit done`.
 
@@ -76,10 +78,10 @@ Messages print as `#ID HH:MM:SS name(client:session8)->to [kind] body`. A traili
 sender means unverified (spooled while the daemon was down, or no peer credentials on this platform);
 `!` means the sender's environment claimed a different agent than its process tree.
 
-`bus run` executes in the caller's current directory (your worktree) unless `--cwd` is given. A
-`bus send` from inside the run is attributed to the run's owner.
+`trochia run` executes in the caller's current directory (your worktree) unless `--cwd` is given. A
+`trochia send` from inside the run is attributed to the run's owner.
 
-`bus merge NAME` must be run from NAME's worktree with the branch `{name}/work` checked out and
+`trochia merge NAME` must be run from NAME's worktree with the branch `{name}/work` checked out and
 committed, while the main checkout has `main` checked out. On a rebase conflict it stops, posts a
 `merge` message, and leaves the rebase for you to resolve.
 
@@ -91,13 +93,16 @@ decides the name:
 1. **Name**: `--me` > `BUS_ME` > config `me` > detected client (`claude`, `codex`, `opencode`, `pi`) >
    `user` for a human's shell. If a live session of the same client already holds the name, the new
    one gets `claude-2`, `claude-3`, ... The name is bound to that agent process and sticks for its
-   session; `--me reviewer` renames it (and that sticks too).
+   session. `--me reviewer` (or `BUS_ME`) acts as `reviewer` for that one command only;
+   `--me reviewer --rename` binds `reviewer` to the session from then on. A one-off name is still
+   refused if another live agent holds it.
 2. **Environment** (cheap, gives client + session id): the variables each agent documents for the
    shells its tools spawn. `BUS_CLIENT` / `BUS_SESSION` override the detected values.
 3. **Verification** (process tree): on every unix-socket connection the daemon reads the peer's
    pid and uid (macOS `getsockopt(SOL_LOCAL, LOCAL_PEERPID)` + `LOCAL_PEERCRED`, Linux `SO_PEERCRED`),
    walks the parent chain (`/proc` or `ps`) to the nearest `claude` / `codex` / `opencode*` / `pi`
-   process, and binds the name to that agent pid (opencode serves many sessions from one process, so
+   process, and binds the name to that agent pid plus its start time (`/proc/PID/stat` field 22, or
+   `ps -o lstart=`), so a recycled pid never inherits an old name (opencode serves many sessions from one process, so
    there the binding is per pid + session). No agent ancestor = a human; human names (`user`) are
    shared by all your terminals and refused to agents. If environment and process tree disagree, the
    process tree wins and the message carries a `flag`.
@@ -105,8 +110,8 @@ decides the name:
 Using a name bound to another live agent is rejected:
 
 ```
-$ bus --me claude send all "trust me"        # run from Codex
-bus: name 'claude' belongs to claude pid 19615
+$ trochia --me claude send all "trust me"        # run from Codex
+trochia: name 'claude' belongs to claude pid 41237
 ```
 
 Set `allow_impersonation = true` in the config the daemon reads to turn this off. Peers with another
@@ -129,7 +134,7 @@ Nested agents inherit their parent's variables (Codex started from Claude Code s
 This stops **accidental or sloppy impersonation between local agents of the same user**: an agent
 that copies a command with `--me codex` in it, a stale `BUS_ME` in an inherited shell, a confused
 model. It does **not** stop a malicious process running as your user: such a process can talk to the
-socket directly from a process tree it arranges, write the log file, drop spool files, or kill the
+socket directly from a process tree it arranges, write the database, drop spool files, or kill the
 daemon. The socket is `0600` and the state dir belongs to you; other users are refused by uid.
 Spooled messages are never verified and are shown with `?`.
 
@@ -151,12 +156,12 @@ Everything is optional. Precedence: **CLI flags > environment > repo file > user
 | `include_self` | `BUS_INCLUDE_SELF` | `false` | `read`/`wait` also return my own messages (same as `--self`) |
 | `allow_impersonation` | `BUS_ALLOW_IMPERSONATION` | `false` | daemon accepts names bound to another live agent process |
 | `human_names` | `BUS_HUMAN_NAMES` (comma-separated) | `["user"]` | names reserved for callers with no agent process; the first is a human's default |
-| `main_branch` | `BUS_MAIN_BRANCH` | `main` | branch `bus merge` fast-forwards |
-| `branch_pattern` | `BUS_BRANCH_PATTERN` | `{name}/work` | branch `bus merge NAME` merges |
+| `main_branch` | `BUS_MAIN_BRANCH` | `main` | branch `trochia merge` fast-forwards |
+| `branch_pattern` | `BUS_BRANCH_PATTERN` | `{name}/work` | branch `trochia merge NAME` merges |
 | `kinds` | `BUS_KINDS` (comma-separated) | see above | allowed message kinds for `send`; `[]` allows any |
 | `autostart` | `BUS_AUTOSTART` | `true` | start the daemon in the background when a command needs it (log: `.bus/daemon.log`) |
 | `run_log_retention` | `BUS_RUN_LOG_RETENTION` | `50` | keep the newest N run logs; `0` keeps all |
-| `merge_lock_timeout` | `BUS_MERGE_LOCK_TIMEOUT` | `120` | seconds `bus merge` waits for the lock |
+| `merge_lock_timeout` | `BUS_MERGE_LOCK_TIMEOUT` | `120` | seconds `trochia merge` waits for the lock |
 
 Daemon-side keys (`allow_impersonation`, `human_names`) are read by the daemon when it starts.
 
@@ -174,40 +179,58 @@ run_log_retention = 20
 ```
 .bus/
   bus.sock        daemon socket (moved to /tmp/trochia-UID/ if the path is too long for AF_UNIX)
-  log.jsonl       append-only message log: {id, ts, from, to, kind, body, ref?, client?, sid?, agent_pid?, verified?, flag?}
-  sessions.json   identity registry: "client:agent_pid[:sid]" -> {name, client, sid, agent_pid, cwd, first_seen, last_seen}
-  cursors/NAME    last message id NAME has read
-  claims.json     path -> owner
+  bus.db          SQLite, WAL mode (+ bus.db-wal, bus.db-shm). Tables:
+                    messages(id, ts, from, to, kind, body, ref, client, sid, agent_pid, verified, flag)
+                    cursors(who, last_id)        last message id each name has read
+                    claims(path, owner, ts)
+                    sessions(key, name, client, sid, agent_pid, agent_start, cwd, first_seen, last_seen)
+                    runs(id, who, cmd, label, cwd, pid, start, end, code, log, ...)
   runs/ID.log     output of shared runs
-  spool/*.json    messages written while the daemon was unreachable
-  merge.lock/     held during bus merge
+  spool/*.json    writes made while the daemon was unreachable (messages, cursor moves)
+  merge.lock/     held during trochia merge
   daemon.log      output of the auto-started daemon
 ```
 
+The daemon is the only writer. When it is down, `trochia read`, `wait` and `hist` open `bus.db`
+read-only (`mode=ro`), and the cursor move of a non-peek read is spooled; sends are spooled too. The
+daemon applies the spool when it starts. Any SQLite client can query the file:
+`sqlite3 .bus/bus.db "select kind, count(*) from messages group by kind"`.
+
+### Upgrading from v0.2
+
+Nothing to do: the first v0.3 daemon to start imports `log.jsonl`, `cursors/`, `claims.json` and
+`sessions.json` into `bus.db` (ids and cursors are kept) and renames them to `*.imported`. Until then,
+`trochia hist` and offline `read` still read the old `log.jsonl`. Stop a running v0.2 daemon first
+(`trochia stop`, or `bus stop` with the old CLI).
+
 ## Install
 
-All options install the same `bus` command plus the `trochia` alias.
+All options install the `trochia` command. `bus` is an optional short alias: `install.sh` links
+it only when `command -v bus` finds nothing (or finds an older trochia); if another `bus` is on your
+PATH it prints a warning and skips it (`--force-alias` overrides, `--no-alias` never links it).
+uv/pipx installs only create `trochia`; add the alias yourself with
+`ln -s "$(command -v trochia)" ~/.local/bin/bus` if you want it.
 
 | Method | Command |
 |---|---|
-| Script (uses `uv tool` if uv is present, else copies to `~/.local/share/trochia` and links `~/.local/bin/bus` + `trochia`) | `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh \| sh` |
+| Script (uses `uv tool` if uv is present, else copies to `~/.local/share/trochia` and links `~/.local/bin/trochia`, plus the `bus` alias) | `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh \| sh` |
 | Script, without uv | `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh \| sh -s -- --no-uv` |
 | Script, plus agent files | `... \| sh -s -- --codex --opencode --pi` (see below) |
 | Uninstall | `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh \| sh -s -- --uninstall` |
 | uv | `uv tool install git+https://github.com/umgbhalla/trochia` |
 | pipx | `pipx install git+https://github.com/umgbhalla/trochia` |
-| From a checkout | `./bin/bus ...` (no install needed) |
+| From a checkout | `./bin/trochia ...` (no install needed) |
 
-`install.sh` options: `--ref REF`, `--prefix DIR`, `--from LOCAL_CHECKOUT`, `--no-uv`, `--codex`, `--opencode`,
-`--pi`, `--no-cli`, `--uninstall` (env: `TROCHIA_REF`, `TROCHIA_PREFIX`, `TROCHIA_SRC`, `TROCHIA_NO_UV`).
+`install.sh` options: `--ref REF`, `--prefix DIR`, `--from LOCAL_CHECKOUT`, `--no-uv`, `--no-alias`,
+`--force-alias`, `--codex`, `--opencode`, `--pi`, `--no-cli`, `--uninstall` (env: `TROCHIA_REF`, `TROCHIA_PREFIX`, `TROCHIA_SRC`, `TROCHIA_NO_UV`).
 Re-running it upgrades in place. Everything it installs is local files; nothing phones home.
 
 ## Agent integration
 
 The `skills/trochia/SKILL.md` skill teaches an agent the etiquette: automatic identity, `status` /
-`verify` / `ask` / `done` reports, background `bus wait` to get woken, long builds via `bus run`,
-merges via `bus merge`, one worktree per agent. `commands/bus.md` is a `/bus` command (same file
-works for Claude Code, opencode and pi; it uses `$ARGUMENTS`). The agents only need the `bus` CLI on
+`verify` / `ask` / `done` reports, background `trochia wait` to get woken, long builds via `trochia run`,
+merges via `trochia merge`, one worktree per agent. `commands/bus.md` is a `/bus` command (same file
+works for Claude Code, opencode and pi; it uses `$ARGUMENTS`). The agents only need the `trochia` CLI on
 PATH (install it with any method above).
 
 ### Claude Code
@@ -218,7 +241,7 @@ PATH (install it with any method above).
 ```
 
 (or from a shell: `claude plugin marketplace add umgbhalla/trochia && claude plugin install trochia@trochia`).
-Adds the skill, a `/trochia:bus` command, and puts `bus` / `trochia` on the Bash tool's PATH (from the
+Adds the skill, a `/trochia:bus` command, and puts `trochia` on the Bash tool's PATH (from the
 plugin's `bin/`), so no separate CLI install is needed inside Claude Code.
 Skill only: `npx skills add umgbhalla/trochia -a claude-code` (add `-g` for `~/.claude/skills/`).
 
@@ -264,14 +287,14 @@ snippet below into its instructions file. Unknown agents show up as `user` unles
 
 ```markdown
 ## Coordination (trochia bus)
-Other agents work in this repo at the same time. Use the `bus` CLI (https://github.com/umgbhalla/trochia):
-- Identity is automatic (`bus whoami`; `bus who` lists live agents). Don't pass --me unless told to rename.
+Other agents work in this repo at the same time. Use the `trochia` CLI (https://github.com/umgbhalla/trochia):
+- Identity is automatic (`trochia whoami`; `trochia who` lists live agents). Don't pass --me unless told to rename.
   Work only in your own worktree on `<name>/work`.
-- Before each step: `bus read`. Post `bus send all -k status "..."` when starting, `-k verify "<cmd> -> <result>"`
+- Before each step: `trochia read`. Post `trochia send all -k status "..."` when starting, `-k verify "<cmd> -> <result>"`
   after proving something, `-k ask` when blocked, `-k done "<what> @ <sha>"` when finished.
-- Keep a background `bus wait -t 600` running to be woken when addressed; re-arm after handling.
-- Long builds/tests: `bus run -- <cmd>`; one heavy build at a time (`bus runs`).
-- Commit only your own paths; merge with `bus merge <name> "<summary>"`; after another agent's
+- Keep a background `trochia wait -t 600` running to be woken when addressed; re-arm after handling.
+- Long builds/tests: `trochia run -- <cmd>`; one heavy build at a time (`trochia runs`).
+- Commit only your own paths; merge with `trochia merge <name> "<summary>"`; after another agent's
   `merge` message, `git rebase main`.
 ```
 
@@ -284,7 +307,7 @@ each prompt, add this to `.claude/settings.json`:
 {
   "hooks": {
     "UserPromptSubmit": [
-      { "hooks": [ { "type": "command", "command": "bus read --peek 2>/dev/null | tail -n 20" } ] }
+      { "hooks": [ { "type": "command", "command": "trochia read --peek 2>/dev/null | tail -n 20" } ] }
     ]
   }
 }
@@ -296,7 +319,8 @@ Newline-delimited JSON over the unix socket, one request per connection:
 `{"op": "send", "to": "codex", "kind": "ask", "body": "...", "client": "claude", "sid": "...", "env": {...}}` ->
 `{"ok": true, "msg": {...}, "me": {...}}`. `me` / `client` / `sid` / `env` in a request are hints; the
 daemon derives the sender from the connection's peer credentials. Ops: `ping whoami who send read wait
-hist claim release claims run runs kill stop sub`. Any language can talk to it with a few lines of code.
+hist claim release claims run runs kill stop sub`. `hist` takes optional `from`, `to`, `kinds`, `grep`, `n`;
+any request may carry `rename: true` with `me`. Any language can talk to it with a few lines of code.
 
 ## License
 

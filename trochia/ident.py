@@ -180,6 +180,20 @@ def agent_of(pid):
     return classify(pid, comm) if comm else None
 
 
+def proc_start(pid):
+    """Start time of a process as an opaque string (to tell a pid apart from a later reuse), or None.
+    Linux: /proc/<pid>/stat field 22 (clock ticks since boot); elsewhere: `ps -o lstart=`."""
+    if os.path.isdir("/proc/self"):
+        try:
+            with open("/proc/%d/stat" % pid) as f:
+                st = f.read()
+            return st[st.rindex(")") + 2:].split()[19]
+        except (OSError, ValueError, IndexError):
+            return None
+    out = " ".join(_ps("-o", "lstart=", "-p", str(pid)).split())
+    return out or None
+
+
 def pid_alive(pid):
     try:
         os.kill(pid, 0)

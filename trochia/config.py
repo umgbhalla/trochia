@@ -14,12 +14,12 @@ DEFAULTS = {
     "root": None,                 # repo root (auto: main checkout shared by all worktrees)
     "state_dir": ".bus",          # runtime state, relative to root unless absolute
     "me": None,                   # identity override; unset = detected client (claude, codex, ...)
-    "main_branch": "main",        # branch that `bus merge` fast-forwards
-    "branch_pattern": "{name}/work",  # per-agent branch merged by `bus merge NAME`
+    "main_branch": "main",        # branch that `trochia merge` fast-forwards
+    "branch_pattern": "{name}/work",  # per-agent branch merged by `trochia merge NAME`
     "kinds": list(DEFAULT_KINDS), # allowed message kinds; [] = allow any
     "autostart": True,            # start the daemon in the background when needed
     "run_log_retention": 50,      # keep the newest N run logs; 0 = keep all
-    "merge_lock_timeout": 120,    # seconds `bus merge` waits for the repo-wide lock
+    "merge_lock_timeout": 120,    # seconds `trochia merge` waits for the repo-wide lock
     "include_self": False,        # read/wait also return my own messages
     "allow_impersonation": False, # daemon: accept names bound to another live agent process
     "human_names": ["user"],      # names reserved for callers with no agent ancestor (humans)

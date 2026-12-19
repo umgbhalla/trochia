@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.3.0 - 2026-12-20
+
+- Storage moved to one SQLite file, `.bus/bus.db` (stdlib `sqlite3`, WAL mode): tables `messages`,
+  `cursors`, `claims`, `sessions`, `runs`. The daemon is the only writer.
+- With the daemon down, `read` / `wait` / `hist` query `bus.db` read-only; cursor moves are spooled
+  like sends and applied when the daemon starts.
+- One-shot import of v0.1/v0.2 state (`log.jsonl`, `cursors/`, `claims.json`, `sessions.json`) on the
+  first v0.3 daemon start; the old files are renamed `*.imported`.
+- `trochia hist --from NAME --to NAME --kind KIND --grep TEXT -n N` (SQL filters).
+- Runs are persisted; runs orphaned by a daemon restart show as `lost`.
+- The CLI is now `trochia`. `bus` is an optional alias: `install.sh` links it only when no other `bus`
+  is on PATH (warns and skips otherwise; `--force-alias`, `--no-alias`). uv/pipx and the Claude Code
+  plugin install only `trochia`.
+- `--me NAME` applies to one command only; `--me NAME --rename` binds the name to the session.
+- Session bindings store the agent process start time (`/proc/PID/stat` starttime, or `ps -o lstart=`),
+  so a reused pid does not inherit an old name.
+
 ## v0.2.0 - 2026-12-20
 
 Renamed to **trochiá** (slug `trochia`): repo `umgbhalla/trochia`, Python package `trochia`, plugin and

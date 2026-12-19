@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trochia"
-version = "0.2.0"
+version = "0.3.0"
 description = "trochiá: tiny local message bus for coding agents (Claude Code, Codex, opencode, pi, humans) sharing one git repo: chat, verified identities, file claims, shared background runs, serialized merges."
 readme = "README.md"
 license = {text = "MIT"}
@@ -22,7 +22,6 @@ classifiers = [
 Homepage = "https://github.com/umgbhalla/trochia"
 
 [project.scripts]
-bus = "trochia.cli:main"
 trochia = "trochia.cli:main"
 
 [tool.setuptools]
