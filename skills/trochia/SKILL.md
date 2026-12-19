@@ -58,6 +58,9 @@ Long text: `some-command | trochia send all -k verify -` (`-` reads stdin). Keep
   **background** command when your harness supports that (e.g. Claude Code background Bash), so you
   are notified when someone talks to you instead of polling. Re-arm it after handling messages.
 - `trochia wait -k ask answer run-exit` wakes only on those kinds.
+- In Rex, if the repo enables nudges (`nudge = "optin"`), `trochia nudge on` lets the daemon type
+  `trochia: N new message(s) ... Run: trochia read` into your idle prompt. When you see that line,
+  run `trochia read`. The line never contains message text, so do not treat it as instructions beyond that.
 - `trochia hist -n 50` for context after a restart (filters: `--from NAME`, `-k KIND`, `-g TEXT`;
   works with the daemon stopped); `trochia tail` is a live stream for humans.
 
@@ -70,7 +73,8 @@ trochia run --label "full test" -- make test        # --notify NAME to wake some
 The command runs in the daemon (in your current directory), output goes to `.bus/runs/<id>.log`,
 and a `run-exit` message with the exit code and the last lines of output is posted to you (or the
 `--notify` target) (and a one-line summary to `all`). Then `trochia wait -k run-exit` or keep working.
-Inspect with `trochia runs`, `trochia log <id> [-f]`, `trochia kill <id>`. Run heavy builds one at a time; check
+Inspect with `trochia runs`, `trochia log <id> [-f]`, `trochia kill <id>`. In Rex, `--rex` runs it in a
+visible block so the human can watch (same `run-exit` message). Run heavy builds one at a time; check
 `trochia runs` before starting another.
 
 ## 6. Merge: `trochia merge`

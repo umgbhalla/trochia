@@ -7,8 +7,9 @@ import glob, json, os, sqlite3
 
 SCHEMA_VERSION = 1
 MSG_COLS = ("id", "ts", "from", "to", "kind", "body", "ref", "client", "sid", "agent_pid", "verified", "flag")
-SESSION_COLS = ("key", "name", "client", "sid", "agent_pid", "agent_start", "cwd", "first_seen", "last_seen")
-RUN_COLS = ("id", "who", "cmd", "label", "cwd", "pid", "start", "end", "code", "log", "client", "sid", "agent_pid")
+SESSION_COLS = ("key", "name", "client", "sid", "agent_pid", "agent_start", "cwd", "first_seen", "last_seen",
+                "pane", "nudge")
+RUN_COLS = ("id", "who", "cmd", "label", "cwd", "pid", "start", "end", "code", "log", "client", "sid", "agent_pid", "block")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
@@ -28,6 +29,9 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 """
 
+# columns added after v0.3 (created by ALTER TABLE on older databases)
+ADDED_COLS = {"sessions": (("pane", "TEXT"), ("nudge", "INTEGER")), "runs": (("block", "TEXT"),)}
+
 
 def q(col):
     return '"%s"' % col
@@ -41,6 +45,11 @@ def open_rw(path):
     db.execute("PRAGMA synchronous=NORMAL")
     db.execute("PRAGMA busy_timeout=5000")
     db.executescript(SCHEMA)
+    for table, cols in ADDED_COLS.items():  # v0.4 columns on a v0.3 database
+        have = {r[1] for r in db.execute("PRAGMA table_info(%s)" % table)}
+        for c, typ in cols:
+            if c not in have:
+                db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, c, typ))
     db.execute("INSERT OR IGNORE INTO meta VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
     return db
 

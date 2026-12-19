@@ -57,18 +57,19 @@ Global flags: `--me NAME` (act as NAME for this command), `--rename` (with `--me
 | Command | Effect |
 |---|---|
 | `trochia init [--config [toml\|json]]` | create the state dir, add it to `.gitignore`, optionally write `.trochia.toml` / `.trochia.json` |
-| `trochia serve` | run the daemon in the foreground (normally auto-started) |
+| `trochia serve [--rex]` | run the daemon in the foreground (normally auto-started); `--rex`: in a labeled Rex window with a tail pane |
 | `trochia stop` / `trochia ping` | stop the daemon / show its status |
 | `trochia config` | print the resolved configuration and where it came from |
 | `trochia whoami` | the identity the daemon assigns to this shell (name, client, session, agent pid, verified) |
-| `trochia who` (alias `trochia ls`) | live agents: name, client, session, agent pid, first/last seen, cwd; dead ones are pruned |
+| `trochia who` (alias `trochia ls`) | live agents: name, client, session, agent pid, Rex pane, program state, nudge, first/last seen, cwd; dead ones are pruned |
 | `trochia send TO [-k KIND] TEXT...` | post; `TO` = agent name or `all`; `TEXT` of `-` reads stdin |
 | `trochia read [--peek] [--self]` | unread messages for me or `all`; advances my cursor; own messages skipped unless `--self` |
 | `trochia wait [-t SEC] [-k KIND...] [--self]` | block until a message for me arrives (exit 2 on timeout) |
 | `trochia hist [-n N] [--from NAME] [--to NAME] [-k KIND]... [-g TEXT]` | history, filtered in SQL; filters combine, `-g` is a case-insensitive body substring; works with the daemon stopped |
-| `trochia tail [-n N]` | live stream |
+| `trochia tail [-n N] [--split]` | live stream (`--split`: in a new Rex pane) |
+| `trochia nudge [on\|off\|status] [--for NAME]` | opt in/out of nudges into my idle Rex pane (see [Nudges](#nudges)) |
 | `trochia claim PATH [--force]` / `trochia release PATH` / `trochia claims` | advisory file ownership |
-| `trochia run [--label L] [--notify WHO] [--cwd DIR] -- CMD` | shared background run; output in `.bus/runs/ID.log`; posts `run-start` and `run-exit` (with the output tail) |
+| `trochia run [--label L] [--notify WHO] [--cwd DIR] [--rex\|--background] -- CMD` | shared background run; output in `.bus/runs/ID.log`; posts `run-start` and `run-exit` (with the output tail) |
 | `trochia runs` / `trochia log ID [-f]` / `trochia kill ID` | list runs / show output / SIGTERM the run's process group |
 | `trochia merge NAME [WHAT...] [--main B] [--branch B]` | repo-wide lock, rebase NAME's branch on main, `merge --ff-only` in the main checkout, announce |
 
@@ -162,8 +163,25 @@ Everything is optional. Precedence: **CLI flags > environment > repo file > user
 | `autostart` | `BUS_AUTOSTART` | `true` | start the daemon in the background when a command needs it (log: `.bus/daemon.log`) |
 | `run_log_retention` | `BUS_RUN_LOG_RETENTION` | `50` | keep the newest N run logs; `0` keeps all |
 | `merge_lock_timeout` | `BUS_MERGE_LOCK_TIMEOUT` | `120` | seconds `trochia merge` waits for the lock |
+| `mux` | `BUS_MUX` | `auto` | `auto` (Rex when the caller is in a Rex block), `rex` (also scan for agents without a hint), `none` |
+| `mux_label` | `BUS_MUX_LABEL` | `false` | label verified agent blocks `bus:<name>` |
+| `mux_host_daemon` | `BUS_MUX_HOST_DAEMON` | `false` | autostart the daemon in a Rex window (as `serve --rex`) |
+| `mux_daemon_session` | `BUS_MUX_DAEMON_SESSION` | `""` | Rex session for the daemon/runs windows; empty = caller's |
+| `mux_tail` | `BUS_MUX_TAIL` | `true` | hosted daemon gets a tail pane |
+| `run_mode` | `BUS_RUN_MODE` | `background` | `mux`: `trochia run` uses visible Rex blocks |
+| `run_window` | `BUS_RUN_WINDOW` | `bus:runs` | label of the window collecting visible runs |
+| `nudge` | `BUS_NUDGE` | `off` | `off`, `optin` (per agent, `trochia nudge on`), `all` |
+| `nudge_kinds` | `BUS_NUDGE_KINDS` | `ask goal answer verify run-exit` | kinds that nudge |
+| `nudge_broadcast` | `BUS_NUDGE_BROADCAST` | `false` | messages to `all` nudge too |
+| `nudge_min_interval` | `BUS_NUDGE_MIN_INTERVAL` | `120` | seconds between nudges per agent |
+| `nudge_max_per_hour` | `BUS_NUDGE_MAX_PER_HOUR` | `10` | per agent |
+| `nudge_settle_ms` | `BUS_NUDGE_SETTLE_MS` | `1500` | idle state must be this old |
+| `nudge_require_empty_prompt` | `BUS_NUDGE_REQUIRE_EMPTY_PROMPT` | `true` | skip unless the input line is recognizably empty |
+| `nudge_skip_focused` | `BUS_NUDGE_SKIP_FOCUSED` | `false` | skip the focused block of the active window |
+| `nudge_template` | `BUS_NUDGE_TEMPLATE` | see [Nudges](#nudges) | fields `{n} {me} {senders} {kinds}` |
+| `nudge_prompt_line`, `nudge_empty_prompt` | JSON object | Codex, Claude Code | per-client regexes (a TOML table needs Python 3.11+, or use JSON) |
 
-Daemon-side keys (`allow_impersonation`, `human_names`) are read by the daemon when it starts.
+Daemon-side keys (`allow_impersonation`, `human_names`, `mux*`, `nudge*`) are read by the daemon when it starts.
 
 Example `.trochia.toml`:
 
@@ -173,6 +191,65 @@ branch_pattern = "agents/{name}"
 kinds = []            # free-form kinds
 run_log_retention = 20
 ```
+
+## Rex integration (optional)
+
+When agents run in Rex terminal blocks, trochiá can use the `rex` CLI (v1.0+). Everything
+here is opt-in except the pane column in `trochia who`; with `mux = "none"`, or without `rex` on PATH,
+nothing changes. Only Rex is supported today (no tmux/wezterm/zellij adapter yet).
+
+- **Pane identity.** Clients send their `REX_BLOCK` as a hint. The daemon accepts it only if
+  `rex block call -b BLOCK process` shows the verified agent process as the block's program, so a
+  wrong or copied `REX_BLOCK` is ignored. If the hint is missing or wrong, it scans the blocks of all
+  Rex sessions (only when the hint was wrong, or `mux = "rex"`). `trochia who` shows the block
+  (`PANE`), its live OSC 7501 program state (`STATE`: idle, working, done, blocked, ...), and `NUDGE`.
+- **Labels.** `mux_label = true` renames each verified agent's block to `bus:<name>` (and again on
+  `--rename`). Note that this changes the label of panes you opened yourself.
+- **Hosted daemon.** `trochia serve --rex` starts the daemon in a Rex window `bus:<repo>` (block
+  `bus:daemon`) with a `trochia tail` pane under it (`mux_tail`). `mux_host_daemon = true` makes
+  autostart do the same from shells inside Rex. `mux_daemon_session = "bus"` puts it in its own
+  session (created if missing) instead of the caller's. `trochia stop` ends both panes.
+- **Visible runs.** `trochia run --rex -- CMD` (or `run_mode = "mux"`; `--background` overrides) runs
+  the command in a keep-open block labeled `bus:<id> <label>` in a `bus:runs` window, later runs
+  split below. The daemon waits with `rex wait`, copies the scrollback to `.bus/runs/ID.log` and posts
+  `run-exit` as usual. `trochia kill ID` sends Ctrl-C, then SIGTERM after 5 s. Close finished blocks
+  yourself. Commands that print more than Rex's scrollback should write their own log file.
+- **`trochia tail --split`** opens the live stream in a pane right of the current one.
+
+### Nudges
+
+Idle agents only see messages when they run `trochia read` or a background `trochia wait`. With
+`nudge = "optin"` (and `trochia nudge on` from the agent), or `nudge = "all"`, the daemon types a
+one-line notice into the agent's idle pane and presses Enter:
+
+    trochia: 2 new message(s) for codex from claude [ask,verify]. Run: trochia read
+
+The agent then reads the messages through the normal, verified path. Safety rules, all checked by the daemon:
+
+- Only **verified agent sessions** in a **verified Rex block** (block program == agent pid, checked
+  again before every nudge, together with the agent kind). Humans are never nudged. Only the agent
+  itself, or a human with `--for NAME`, can opt it in or out.
+- Only when the agent's **OSC 7501 state is `idle` or `done`**, the record is owned by the agent
+  process and app (`codex`, `claude-code`), and has been stable for `nudge_settle_ms`. Never
+  `working`, `error`, or `blocked`, and never if **any** record (subagent, task) is `blocked`: a
+  keystroke there could answer a permission prompt. Agents that do not report OSC 7501 are never nudged.
+- Only when the agent's **input line is empty**: the last screen line matching `nudge_prompt_line`
+  must match `nudge_empty_prompt` (per client, defaults for Codex `›` and Claude Code `❯`). A
+  client with no pattern is skipped.
+- The notice is sent as a bracketed paste. The daemon then **re-checks** the state and that the notice
+  is in the input line. It presses Enter only if both still hold. Otherwise the text stays unsent, and
+  the result is posted.
+- The text is a **fixed template** (`nudge_template`) filled with names, kinds and a count. It never
+  contains a message body. Control characters are stripped, and it is capped at 200 characters.
+- **Limits:** only `nudge_kinds` addressed directly to the agent (`to=all` only with
+  `nudge_broadcast`). Notices coalesce while one is pending. At most one every `nudge_min_interval`
+  seconds and `nudge_max_per_hour`. The interval doubles for each nudge not followed by a
+  `read`/`wait` within 5 minutes, and nudging stops after 3. No nudge while the agent has a
+  `trochia wait` open. `nudge_skip_focused` skips the pane that has focus.
+- Every nudge is posted as a `status` message from `bus` and logged by the daemon.
+
+A pending nudge waits for the agent to become idle. The daemon follows `rex events --all --json` only
+while nudges are pending, so it does not leave a watcher running.
 
 ## State layout
 

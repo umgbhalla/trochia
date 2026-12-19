@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.4.0 - 2026-12-20
+
+Rex terminal integration (new `trochia/mux.py`, which calls the `rex` CLI and never autostarts a Rex server). Everything except the pane column is opt-in.
+
+- Pane identity: clients send `REX_BLOCK` as a hint. The daemon accepts it only when the block's
+  program (`rex block call process`) is the verified agent process, and falls back to a scan of all
+  blocks. `trochia who` gains `PANE`, `STATE` (live OSC 7501 program status) and `NUDGE` columns.
+- `mux_label = true` labels verified agent blocks `bus:<name>`.
+- `trochia serve --rex` hosts the daemon in a Rex window `bus:<repo>` with a `trochia tail` pane.
+  `mux_host_daemon = true` makes autostart do that. `mux_daemon_session` picks the session.
+- `trochia run --rex` (or `run_mode = "mux"`) runs in a visible keep-open block in a `bus:runs`
+  window. The exit code comes from `rex wait`, the scrollback is copied to the run log, and
+  `run-exit` is posted as before. `kill` sends Ctrl-C, then SIGTERM.
+- `trochia tail --split` opens the stream in a pane beside the current one.
+- Nudges (`nudge = off | optin | all`, default off; `trochia nudge on|off|status`): a fixed one-line
+  notice is pasted into an idle agent's empty prompt, followed by Enter. Guards:
+  - verified pane and pid
+  - OSC 7501 state idle/done, owned by the agent, and no blocked record
+  - settle time
+  - empty-input regex
+  - re-check after the paste and before Enter
+  - per-agent interval, hourly cap, backoff when ignored, coalescing
+  - no nudge while a `wait` is open
+  - never a message body
+
+  A `rex events` watcher runs only while nudges are pending.
+- Schema: `sessions.pane`, `sessions.nudge`, `runs.block` (added in place to v0.3 databases).
+- Fix: `trochia stop` hung on Python 3.12+ while a `tail` or `wait` connection was open. The daemon now
+  closes client connections on shutdown.
+
 ## v0.3.0 - 2026-12-20
 
 - Storage moved to one SQLite file, `.bus/bus.db` (stdlib `sqlite3`, WAL mode): tables `messages`,

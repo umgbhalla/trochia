@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trochia"
-version = "0.3.0"
+version = "0.4.0"
 description = "trochiá: tiny local message bus for coding agents (Claude Code, Codex, opencode, pi, humans) sharing one git repo: chat, verified identities, file claims, shared background runs, serialized merges."
 readme = "README.md"
 license = {text = "MIT"}

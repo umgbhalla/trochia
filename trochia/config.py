@@ -23,6 +23,26 @@ DEFAULTS = {
     "include_self": False,        # read/wait also return my own messages
     "allow_impersonation": False, # daemon: accept names bound to another live agent process
     "human_names": ["user"],      # names reserved for callers with no agent ancestor (humans)
+    # terminal multiplexer integration (see trochia/mux.py; only Rex is supported today)
+    "mux": "auto",                # auto | rex | none   (auto: rex when the caller runs in a Rex block)
+    "mux_label": False,           # label verified agent panes "bus:<name>"
+    "mux_host_daemon": False,     # autostart the daemon in a labeled mux window instead of hidden
+    "mux_daemon_session": "",     # rex session for the daemon window: "" = caller's session, else a label
+    "mux_tail": True,             # with a hosted daemon: split a `trochia tail` pane under it
+    "run_mode": "background",     # background | mux   (`trochia run --rex` overrides per call)
+    "run_window": "bus:runs",     # label of the mux window that collects visible runs
+    "nudge": "off",               # off | optin | all: type a one-line notice into idle agent panes
+    "nudge_kinds": ["ask", "goal", "answer", "verify", "run-exit"],
+    "nudge_broadcast": False,     # messages to "all" also nudge
+    "nudge_min_interval": 120,    # seconds between nudges per agent (doubles while ignored)
+    "nudge_max_per_hour": 10,
+    "nudge_settle_ms": 1500,      # agent state must be idle this long before a nudge
+    "nudge_require_empty_prompt": True,  # skip unless the agent's input line is recognizably empty
+    "nudge_skip_focused": False,  # skip the pane that is focused in the active window
+    "nudge_template": "trochia: {n} new message(s) for {me} from {senders} [{kinds}]. Run: trochia read",
+    # per client: regex that finds the input line in the pane, and regex it must match when empty
+    "nudge_prompt_line": {"codex": "^\u203a", "claude": "^(\u276f|>)( |$)"},
+    "nudge_empty_prompt": {"codex": "^\u203a\\s*(Ask Codex to do anything)?$", "claude": "^(\u276f|>)\\s*$"},
 }
 
 ENV = {k: "BUS_" + k.upper() for k in DEFAULTS}
@@ -149,6 +169,10 @@ def _coerce(key, val):
             return int(val)
         if isinstance(default, list):
             return [x.strip() for x in val.split(",") if x.strip()]
+        if isinstance(default, dict):
+            return dict(default, **json.loads(val))
+    if isinstance(default, dict) and isinstance(val, dict):
+        return dict(default, **val)
     return val
 
 
