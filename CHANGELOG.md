@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.8.0 - 2026-12-26
+
+- Retired file claims. `claim`, `release` and `claims` lock nothing and print how to work in your own worktree instead. `claim` exits 1, so a script does not continue as if it held the path.
+- Removed the `claim` message kind from the defaults. Old claim messages stay in the history.
+- The docs and the skill lead with one worktree per agent and serialized merges.
+
 ## v0.7.0 - 2026-12-26
 
 - Rewrote the CLI, daemon and board host in Blood. trochia is now one binary and no longer needs Python. The commands, wire protocol, configuration and database are unchanged.
@@ -9,7 +15,6 @@
 - Narrow panes: the sender, kind and text share a line, long lines use the full width, and the blank rows between messages are gone. About twice as many messages fit.
 - Automatic bus notices are hidden in the board by default. Press s to show them.
 - Added board screenshots to the README.
-- The docs and the skill now lead with one worktree per agent and serialized merges. Claims are for paths that cannot be merged.
 - Removed the test suites.
 
 ## v0.6.0 - 2026-12-26

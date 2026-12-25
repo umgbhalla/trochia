@@ -159,7 +159,7 @@ pub fn daemon_argv(c: Ctx, args: Vec<str>) -> Vec<str> needs { Sys } {
 }
 
 priv fn needs_identity(op: str) -> bool {
-    op == "send" || op == "read" || op == "wait" || op == "claim" || op == "release" || op == "run" || op == "stop" || op == "whoami" || op == "nudge"
+    op == "send" || op == "read" || op == "wait" || op == "run" || op == "stop" || op == "whoami" || op == "nudge"
 }
 
 priv fn request_line(c: Ctx, r: Request) -> str needs { Sys } {

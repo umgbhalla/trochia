@@ -51,8 +51,8 @@ cd ../repo-claude
 Commit only your own paths (`git add <paths>`, never `git add -A`). Two agents may change the same
 file: each does it on its own branch, and the second to merge rebases.
 
-Claims are for the rare path that cannot be merged, such as a lockfile, a generated file or a binary
-asset. Then `trochia claim PATH` first and `trochia release PATH` after. Don't claim ordinary source files.
+There are no file claims: `trochia claim` is retired and locks nothing. If a file cannot be merged, such as a
+binary asset, `ask` who changes it.
 
 ## 3. Report as you go
 

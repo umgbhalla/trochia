@@ -60,6 +60,8 @@ priv fn globals() -> Vec<Opt> {
 priv fn self_opt() -> Opt { Opt { flags: "--self", key: "self", help: "include my own messages (skipped by default)" } }
 priv fn force_opt() -> Opt { Opt { flags: "--force", key: "force" } }
 
+priv const RETIRED: str = "retired: use a git worktree instead"
+
 priv fn commands() -> Vec<Spec> {
     [
         Spec { name: "board", help: "interactive message board (default in a terminal)", pos: [],
@@ -91,9 +93,9 @@ priv fn commands() -> Vec<Spec> {
                 Opt { flags: "--split", key: "split", help: "open the stream in a Rex pane right of this one" }] },
         Spec { name: "nudge", help: "opt in/out of one-line wake-up notices typed into my idle agent pane", pos: ["action?"],
             opts: [Opt { flags: "--for", key: "for", kind: "one", meta: "NAME", help: "(humans) change another agent's setting" }] },
-        Spec { name: "claim", help: "advisory ownership of a path", pos: ["path"], opts: [force_opt()] },
-        Spec { name: "release", help: "release a claimed path", pos: ["path"], opts: [force_opt()] },
-        Spec { name: "claims", help: "list claims", pos: [], opts: [] },
+        Spec { name: "claim", help: RETIRED, pos: ["path*"], opts: [force_opt()] },
+        Spec { name: "release", help: RETIRED, pos: ["path*"], opts: [force_opt()] },
+        Spec { name: "claims", help: RETIRED, pos: [], opts: [] },
         Spec { name: "run", help: "shared background command: trochia run [--notify WHO] -- CMD", pos: ["command..."],
             opts: [Opt { flags: "--label", key: "label", kind: "one", meta: "LABEL" },
                 Opt { flags: "--cwd", key: "cwd", kind: "one", meta: "CWD" },
@@ -148,6 +150,7 @@ priv fn global_help() -> str {
     let out = "usage: trochia [-h] [--me ME] [--rename] [--root ROOT] [--state-dir STATE_DIR] [--no-autostart] [--json] [-V] COMMAND ...\n\n"
     out.push("$DISPLAY: local chat + shared background shell for coding agents.\n\ncommands:")
     for s in commands() {
+        if s.help == RETIRED { continue }
         let name = if s.name == "who" { "who (ls)" } else { s.name.clone() }
         out.push("\n${help_row(name, s.help)}")
     }
@@ -562,15 +565,36 @@ priv fn cmd_nudge(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
     0
 }
 
-priv fn cmd_claim(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
-    say_outcome(call(c, Request { op: a.cmd.clone(), path: a.get("path"), force: .Some(a.has("force")) }, 5000)?)
+priv fn shell_word(s: str) -> str {
+    let plain = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let word = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if !word && b != 45 && b != 46 && b != 47 && b != 95 { plain = false }
+    }
+    if plain { s.clone() } else { "'${s.replace("'", "'\\''")}'" }
 }
 
-priv fn cmd_claims(c: Ctx) -> u8 needs { Sys } fails { Error } {
-    let r = call(c, Request { op: "claims" }, 5000)?
-    accepted(r)?
-    if r.claims is .Some(claims) { for (path, owner) in claims.entries() { say("$owner\t$path") } }
-    0
+/// `claim`, `release` and `claims` do nothing but show the way to a worktree.
+priv fn cmd_retired(c: Ctx, a: Args) -> u8 needs { Sys } {
+    if a.has("json") { say(std.json.encode(if a.cmd == "claim" { refuse(CLAIMS_RETIRED) } else { Reply { ok: true } })) }
+    warn("trochia: $CLAIMS_RETIRED")
+    let root = git_main_root(cwd()) ?? ""
+    if !root.is_empty() {
+        let name = my_name(c)
+        let dirs = run(["git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], "", 0).out.trim().split("\n")
+        if dirs.len() == 2 && dirs[0] == dirs[1] {
+            let tree = "$root-$name"
+            warn("Make your own worktree and work there:")
+            warn("  git -C ${shell_word(root)} worktree add -b ${shell_word(c.cfg.branch_pattern.replace("{name}", name))} ${shell_word(tree)} ${shell_word(c.cfg.main_branch)}")
+            warn("  cd ${shell_word(tree)}")
+        } else {
+            warn("You are already in your own worktree, so just edit the file.")
+        }
+        warn("Commit there, then run: trochia merge $name")
+    }
+    // A script must not go on as if it held the path.
+    if a.cmd == "claim" { 1 } else { 0 }
 }
 
 priv fn cmd_run(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
@@ -677,9 +701,6 @@ priv fn daemon_command(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
         "who" => cmd_who(c, a)?,
         "nudge" => cmd_nudge(c, a)?,
         "tail" => cmd_tail(c, a)?,
-        "claim" => cmd_claim(c, a)?,
-        "release" => cmd_claim(c, a)?,
-        "claims" => cmd_claims(c)?,
         "run" => cmd_run(c, a)?,
         "runs" => cmd_runs(c, a)?,
         _ => { say_outcome(call(c, Request { op: "kill", id: a.get("id") }, 5000)?) }
@@ -729,6 +750,9 @@ priv fn dispatch(c: Ctx, a: Args, flags: Flags) -> u8 needs { Sys } fails { Erro
             0
         }
         "log" => cmd_log(c, a)?,
+        "claim" => cmd_retired(c, a),
+        "release" => cmd_retired(c, a),
+        "claims" => cmd_retired(c, a),
         _ => {
             let code = 0u8
             try { code = daemon_command(c, a)? } catch {

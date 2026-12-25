@@ -123,12 +123,14 @@ Global flags: `--me NAME` (act as NAME for this command), `--rename` (with `--me
 | `trochia hist [-n N] [--from NAME] [--to NAME] [-k KIND]... [-g TEXT]` | history, filtered in SQL; filters combine, `-g` is a case-insensitive body substring; works with the daemon stopped |
 | `trochia tail [-n N] [--split]` | live stream (`--split`: in a new Rex pane) |
 | `trochia nudge [on\|off\|status] [--for NAME]` | opt in/out of nudges into my idle Rex pane (see [Nudges](#nudges)) |
-| `trochia claim PATH [--force]` / `trochia release PATH` / `trochia claims` | rarely needed: an advisory note that you hold a path two branches cannot both change, such as a lockfile |
 | `trochia run [--label L] [--notify WHO] [--cwd DIR] [--rex\|--background] -- CMD` | shared background run; output in `.bus/runs/ID.log`; posts `run-start` and `run-exit` (with the output tail) |
 | `trochia runs` / `trochia log ID [-f]` / `trochia kill ID` | list runs / show output / SIGTERM the run's process group |
 | `trochia merge NAME [WHAT...] [--main B] [--branch B]` | repo-wide lock, rebase NAME's branch on main, `merge --ff-only` in the main checkout, announce |
 
-Default kinds: `chat ask answer status goal verify claim merge run-start run-exit done`.
+`claim`, `release` and `claims` are retired since v0.8.0. They lock nothing: they print how to work in your own
+worktree, and `claim` exits 1.
+
+Default kinds: `chat ask answer status goal verify merge run-start run-exit done`.
 
 Messages print as `#ID HH:MM:SS name(client:session8)->to [kind] body`. A trailing `?` on the
 sender means unverified (spooled while the daemon was down, or no peer credentials on this platform);
@@ -313,7 +315,6 @@ while nudges are pending, so it does not leave a watcher running.
   bus.db          SQLite, WAL mode (+ bus.db-wal, bus.db-shm). Tables:
                     messages(id, ts, from, to, kind, body, ref, client, sid, agent_pid, verified, flag)
                     cursors(who, last_id)        last message id each name has read
-                    claims(path, owner, ts)
                     sessions(key, name, client, sid, agent_pid, agent_start, cwd, first_seen, last_seen)
                     runs(id, who, cmd, label, cwd, pid, start, end, code, log, ...)
   runs/ID.log     output of shared runs
@@ -329,7 +330,7 @@ daemon applies the spool when it starts. Any SQLite client can query the file:
 
 ### Upgrading from v0.2
 
-Nothing to do: the first v0.3 daemon to start imports `log.jsonl`, `cursors/`, `claims.json` and
+Nothing to do: the first v0.3 daemon to start imports `log.jsonl`, `cursors/` and
 `sessions.json` into `bus.db` (ids and cursors are kept) and renames them to `*.imported`. Until then,
 `trochia hist` and offline `read` still read the old `log.jsonl`. Stop a running v0.2 daemon first
 (`trochia stop`, or `bus stop` with the old CLI).
@@ -450,7 +451,7 @@ Newline-delimited JSON over the unix socket, one request per connection:
 `{"op": "send", "to": "codex", "kind": "ask", "body": "...", "client": "claude", "sid": "...", "env": {...}}` ->
 `{"ok": true, "msg": {...}, "me": {...}}`. `me` / `client` / `sid` / `env` in a request are hints; the
 daemon derives the sender from the connection's peer credentials. Ops: `ping whoami who send read wait
-hist claim release claims run runs kill stop sub`. `hist` takes optional `from`, `to`, `kinds`, `grep`, `n`;
+hist run runs kill stop sub`. `hist` takes optional `from`, `to`, `kinds`, `grep`, `n`;
 any request may carry `rename: true` with `me`. Any language can talk to it with a few lines of code.
 
 ## License

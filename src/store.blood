@@ -18,7 +18,6 @@ CREATE INDEX IF NOT EXISTS messages_to ON messages(\"to\", id);
 CREATE INDEX IF NOT EXISTS messages_from ON messages(\"from\", id);
 CREATE INDEX IF NOT EXISTS messages_kind ON messages(kind, id);
 CREATE TABLE IF NOT EXISTS cursors (who TEXT PRIMARY KEY, last_id INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS claims (path TEXT PRIMARY KEY, owner TEXT NOT NULL, ts TEXT);
 CREATE TABLE IF NOT EXISTS sessions (
   key TEXT PRIMARY KEY, name TEXT NOT NULL, client TEXT, sid TEXT, agent_pid INTEGER, agent_start TEXT,
   cwd TEXT, first_seen TEXT, last_seen TEXT);
@@ -203,25 +202,6 @@ pub fn hist(mut db: bsqlite.Database, q: Query) -> Vec<Message> needs { Sys } fa
     out
 }
 
-// ---------------------------------------------------------------- claims
-
-pub fn claims(mut db: bsqlite.Database) -> Map<str, str> needs { Sys } fails { Error } {
-    let r = store_rows(mut db, "SELECT path, owner FROM claims", [])?
-    let out: Map<str, str> = Map.new()
-    for i in 0..r.rows.len() { out.insert(store_text(r, i, 0) ?? "", store_text(r, i, 1) ?? "") }
-    out
-}
-
-/// Owner `None` deletes the claim.
-pub fn set_claim(mut db: bsqlite.Database, path: str, owner: Option<str>, ts: str) needs { Sys } fails { Error } {
-    if owner is .Some(who) {
-        store_exec(mut db, "INSERT OR REPLACE INTO claims (path, owner, ts) VALUES (?, ?, ?)",
-            [store_str(path), store_str(who), store_str(ts)])?
-    } else {
-        store_exec(mut db, "DELETE FROM claims WHERE path=?", [store_str(path)])?
-    }
-}
-
 // ---------------------------------------------------------------- sessions
 
 /// All sessions with `key` set. A v0.4 "codex:<pid>" key becomes "codex:<pid>:<sid>".
@@ -337,8 +317,8 @@ priv struct StoreOldSession {
 
 /// One-time import of v0.1/v0.2 files. `None` when there are none.
 pub fn import_legacy(mut db: bsqlite.Database, c: Ctx) -> Option<Imported> needs { Sys } fails { Error } {
-    let paths: Vec<str> = [c.old_log.clone(), c.old_cursors.clone(), join(c.state, "claims.json"), join(c.state, "sessions.json")]
-    if !(exists(paths[0]) || exists(paths[1]) || exists(paths[2]) || exists(paths[3])) { return .None }
+    let paths: Vec<str> = [c.old_log.clone(), c.old_cursors.clone(), join(c.state, "sessions.json")]
+    if !(exists(paths[0]) || exists(paths[1]) || exists(paths[2])) { return .None }
     store_script(mut db, "BEGIN")?
     let done = try {
         let counts = store_import(mut db, paths)?
@@ -356,13 +336,12 @@ pub fn import_legacy(mut db: bsqlite.Database, c: Ctx) -> Option<Imported> needs
     .Some(done)
 }
 
-/// `paths`: the log, the cursor directory, the claims and the sessions.
+/// `paths`: the log, the cursor directory and the sessions.
 priv fn store_import(mut db: bsqlite.Database, paths: Vec<str>) -> Imported needs { Sys } fails { Error } {
     let messages = store_import_log(mut db, paths[0])?
     let cursors = store_import_cursors(mut db, paths[1])?
-    let claims = store_import_claims(mut db, paths[2])?
-    let sessions = store_import_sessions(mut db, paths[3])?
-    Imported { messages, cursors, claims, sessions }
+    let sessions = store_import_sessions(mut db, paths[2])?
+    Imported { messages, cursors, sessions }
 }
 
 /// Counts every line that is JSON; only those that are whole messages are stored.
@@ -415,15 +394,6 @@ priv fn store_import_cursors(mut db: bsqlite.Database, dir: str) -> i64 needs { 
         n += 1
     }
     n
-}
-
-priv fn store_import_claims(mut db: bsqlite.Database, path: str) -> i64 needs { Sys } fails { Error } {
-    let text = read_text(path) ?? "{}"
-    let old: Map<str, str> = try { std.json.decode<Map<str, str>>(text)? } catch { _ => Map.new() }
-    for (file, owner) in old.entries() {
-        store_exec(mut db, "INSERT OR IGNORE INTO claims (path, owner) VALUES (?, ?)", [store_str(file), store_str(owner)])?
-    }
-    old.len().to_i64()
 }
 
 priv fn store_import_sessions(mut db: bsqlite.Database, path: str) -> i64 needs { Sys } fails { Error } {

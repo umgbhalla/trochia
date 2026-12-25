@@ -1,6 +1,7 @@
 namespace trochia
 
-pub const VERSION: str = "0.7.0"
+pub const VERSION: str = "0.8.0"
+pub const CLAIMS_RETIRED: str = "claims are retired. Nothing is locked. Work in your own git worktree; trochia merge takes one branch at a time."
 pub const DISPLAY: str = "trochiá"
 
 /// Every expected failure. `Unreachable`: the daemon's socket cannot be used, so fall back to files.
@@ -71,8 +72,6 @@ pub struct Request {
     @std.Json(omit_empty) pub n: Option<i64> = .None
     @std.Json(omit_empty, rename: "from") pub sender: Option<str> = .None
     @std.Json(omit_empty) pub grep: Option<str> = .None
-    @std.Json(omit_empty) pub path: Option<str> = .None
-    @std.Json(omit_empty) pub force: Option<bool> = .None
     @std.Json(omit_empty) pub cmd: Option<str> = .None
     @std.Json(omit_empty) pub label: Option<str> = .None
     @std.Json(omit_empty) pub notify: Option<str> = .None
@@ -138,7 +137,6 @@ pub struct Run {
 pub struct Imported {
     pub messages: i64 = 0
     pub cursors: i64 = 0
-    pub claims: i64 = 0
     pub sessions: i64 = 0
 }
 
@@ -153,9 +151,8 @@ pub struct Reply {
     @std.Json(omit_empty) pub me: Option<Me> = .None
     @std.Json(omit_empty) pub timeout: Option<bool> = .None
     @std.Json(omit_empty) pub offline: Option<bool> = .None
-    // who, claims, run, runs
+    // who, run, runs
     @std.Json(omit_empty) pub sessions: Option<Vec<Session>> = .None
-    @std.Json(omit_empty) pub claims: Option<Map<str, str>> = .None
     @std.Json(omit_empty) pub run: Option<Run> = .None
     @std.Json(omit_empty) pub runs: Option<std.json.Value> = .None
     // nudge

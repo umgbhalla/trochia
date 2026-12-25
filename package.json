@@ -1,6 +1,6 @@
 {
   "name": "trochia",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "trochiá pi package: the trochia skill and /bus prompt template (the trochia CLI itself is built by install.sh)",
   "keywords": [

@@ -8,7 +8,7 @@ pub struct Config {
     pub me: Option<str> = .None
     pub main_branch: str = "main"
     pub branch_pattern: str = "{name}/work"
-    pub kinds: Vec<str> = ["chat", "ask", "answer", "status", "goal", "verify", "claim", "merge", "run-start", "run-exit", "done"]
+    pub kinds: Vec<str> = ["chat", "ask", "answer", "status", "goal", "verify", "merge", "run-start", "run-exit", "done"]
     pub autostart: bool = true
     pub run_log_retention: i64 = 50
     pub merge_lock_timeout: i64 = 120
@@ -337,7 +337,7 @@ pub fn config_template(json: bool) -> str {
         "# human_names = [\"user\"]           # names reserved for callers with no agent process (humans)",
         "# main_branch = \"main\"             # branch that `trochia merge` fast-forwards",
         "# branch_pattern = \"{name}/work\"   # branch merged by `trochia merge NAME`",
-        "# kinds = [\"chat\", \"ask\", \"answer\", \"status\", \"goal\", \"verify\", \"claim\", \"merge\", \"run-start\", \"run-exit\", \"done\"]  # [] = any",
+        "# kinds = [\"chat\", \"ask\", \"answer\", \"status\", \"goal\", \"verify\", \"merge\", \"run-start\", \"run-exit\", \"done\"]  # [] = any",
         "# autostart = true                 # start the daemon in the background when a command needs it",
         "# run_log_retention = 50           # keep the newest N run logs; 0 = keep all",
         "# merge_lock_timeout = 120         # seconds to wait for the repo-wide merge lock",

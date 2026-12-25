@@ -46,7 +46,6 @@ priv struct Bus {
     humans: Vec<Session> = []
     /// Human name to the epoch milliseconds it was last seen.
     human_seen: Map<str, i64> = Map.new()
-    claims: Map<str, str> = Map.new()
     imported: Option<Imported> = .None
     next_id: i64 = 1
     stop: bool = false
@@ -89,10 +88,9 @@ priv fn bus_drop_proc(move p: Proc) needs { Sys } {
 priv fn bus_load(mut b: Bus, c: Ctx) needs { Sys } fails { Error } {
     b.imported = import_legacy(mut b.db, c)?
     if b.imported is .Some(i) {
-        say("imported legacy state: {\"messages\": ${i.messages}, \"cursors\": ${i.cursors}, \"claims\": ${i.claims}, \"sessions\": ${i.sessions}}")
+        say("imported legacy state: {\"messages\": ${i.messages}, \"cursors\": ${i.cursors}, \"sessions\": ${i.sessions}}")
     }
     b.next_id = last_id(mut b.db)? + 1
-    b.claims = claims(mut b.db)?
     b.sessions = sessions(mut b.db)?
     lose_runs(mut b.db)?
     bus_prune(mut b)
@@ -647,7 +645,7 @@ priv fn bus_need(v: Option<str>, key: str) -> str fails { Error } {
 priv fn bus_handle(mut b: Bus, c: Ctx, i: u64, req: Request) -> Option<Reply> needs { Sys } fails { Error } {
     let op = req.op.clone()
     let me = Me { name: "" }
-    let identified: Vec<str> = ["send", "read", "wait", "claim", "release", "run", "stop", "whoami", "nudge"]
+    let identified: Vec<str> = ["send", "read", "wait", "run", "stop", "whoami", "nudge"]
     if identified.contains(op) {
         me = bus_identify(mut b, c, req, b.conns[i].fd)?
     }
@@ -681,9 +679,10 @@ priv fn bus_handle(mut b: Bus, c: Ctx, i: u64, req: Request) -> Option<Reply> ne
             let q = Query { n: req.n ?? 30, sender: bus_text(req.sender), to: bus_text(req.to), kinds: req.kinds.clone() ?? [], grep: req.grep.clone() ?? "" }
             Reply { ok: true, msgs: .Some(hist(mut b.db, q)?) }
         },
-        "claim" => bus_claim(mut b, c, req, me)?,
-        "release" => bus_release(mut b, c, req, me)?,
-        "claims" => Reply { ok: true, claims: .Some(b.claims.clone()) },
+        "claim" => refuse(CLAIMS_RETIRED),
+        // Older clients still clean up after themselves.
+        "release" => Reply { ok: true },
+        "claims" => Reply { ok: true },
         "run" => Reply { ok: true, run: .Some(bus_start(mut b, c, req, me)?) },
         "runs" => Reply { ok: true, runs: .Some(bus_list(mut b)?) },
         "kill" => bus_kill(mut b, bus_need(req.id, "id")?),
@@ -752,26 +751,6 @@ priv fn bus_nudge(mut b: Bus, c: Ctx, req: Request, me: Me) -> Reply needs { Sys
         state: .Some(bus_state(c, e) ?? ""),
         pending: .Some(Nudger.pending(b.nudger).get_str(target) ?? 0),
     }
-}
-
-priv fn bus_claim(mut b: Bus, c: Ctx, req: Request, me: Me) -> Reply needs { Sys } fails { Error } {
-    let p = bus_need(req.path, "path")?
-    let owner = b.claims.get_str(p) ?? ""
-    if !owner.is_empty() && owner != me.name && !(req.force ?? false) { return refuse("${p} held by ${owner}") }
-    b.claims.insert(p.clone(), me.name.clone())
-    set_claim(mut b.db, p, .Some(me.name.clone()), stamp())?
-    let _ = bus_post(mut b, c, me.name, "all", "claim", "claimed ${p}", .None, .Some(me.clone()))?
-    Reply { ok: true }
-}
-
-priv fn bus_release(mut b: Bus, c: Ctx, req: Request, me: Me) -> Reply needs { Sys } fails { Error } {
-    let p = bus_need(req.path, "path")?
-    let mine = b.claims.contains(p.clone()) && (b.claims.get_str(p) ?? "") == me.name
-    if !mine && !(req.force ?? false) { return refuse("${p} not held by ${me.name}") }
-    b.claims.remove(p.clone())
-    set_claim(mut b.db, p, .None, stamp())?
-    let _ = bus_post(mut b, c, me.name, "all", "claim", "released ${p}", .None, .Some(me.clone()))?
-    Reply { ok: true }
 }
 
 // ---------------------------------------------------------------- runs
