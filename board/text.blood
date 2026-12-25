@@ -1,0 +1,95 @@
+// Terminal cell helpers. Width uses a conservative Unicode scalar policy.
+priv fn scalar_width(c: u32) -> u64 {
+    if c < 32 || (c >= 127 && c < 160) { return 0 }
+    if (c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfe20 && c <= 0xfe2f) || c == 0x200d { return 0 }
+    if (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe10 && c <= 0xfe6f) || (c >= 0xff01 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd) { return 2 }
+    1
+}
+
+pub fn board.cells(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += scalar_width(c) }
+    n
+}
+
+pub fn board.clean(s: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    for c in s.chars() {
+        let d = std.text.decode_char(s, at)
+        if c < 32 || (c >= 127 && c < 160) { out.push(" ") } else { out.push(s[at..at + d.len]) }
+        at += d.len
+    }
+    out
+}
+
+pub fn board.clip(s: str, width: u64) -> str {
+    let safe = board.clean(s)
+    if board.cells(safe) <= width { return safe }
+    if width == 0 { return "" }
+    let out: str = ""
+    let at: u64 = 0
+    let used: u64 = 0
+    for c in safe.chars() {
+        let d = std.text.decode_char(safe, at)
+        let w = scalar_width(c)
+        if used + w > width - 1 { break }
+        out.push(safe[at..at + d.len])
+        used += w
+        at += d.len
+    }
+    out.push("…")
+    out
+}
+
+pub fn board.wrap(s: str, width: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    if width == 0 { return lines }
+    let safe: str = ""
+    let at: u64 = 0
+    for c in s.chars() {
+        let d = std.text.decode_char(s, at)
+        if c == 10 { safe.push("\n") } else if c == 9 { safe.push("    ") } else if c < 32 || (c >= 127 && c < 160) { safe.push(" ") } else { safe.push(s[at..at + d.len]) }
+        at += d.len
+    }
+    let line_start: u64 = 0
+    while line_start <= safe.len() {
+        let line_end: u64 = line_start
+        while line_end < safe.len() && safe.byte(line_end) != 10 { line_end += 1 }
+        if line_start == line_end { lines.push("") }
+        let start: u64 = line_start
+        while start < line_end {
+            let pos: u64 = start
+            let used: u64 = 0
+            let last_space: u64 = start
+            for c in safe[start..line_end].chars() {
+                let d = std.text.decode_char(safe, pos)
+                let w = scalar_width(c)
+                if used + w > width { break }
+                if c == 32 && pos > start { last_space = pos }
+                used += w
+                pos += d.len
+            }
+            if pos == line_end {
+                lines.push(safe[start..line_end].clone())
+                start = line_end
+            } else if safe.byte(pos) == 32 && last_space > start && safe.byte(pos - 1) != 32 {
+                lines.push(safe[start..pos].clone())
+                start = pos + 1
+            } else if pos == start {
+                let d = std.text.decode_char(safe, start)
+                lines.push(safe[start..start + d.len].clone())
+                start += d.len
+            } else if last_space > start {
+                lines.push(safe[start..last_space].clone())
+                start = last_space + 1
+            } else {
+                lines.push(safe[start..pos].clone())
+                start = pos
+            }
+        }
+        if line_end == safe.len() { break }
+        line_start = line_end + 1
+    }
+    lines
+}

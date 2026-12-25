@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.0 - 2026-12-25
+
+- Added a Blood terminal board with live project history, recipient channels, search, full-message reading and multiline replies.
+- Added home and project discovery, a board picker and a combined read-only view.
+- Separated Codex threads that share a host process. Existing session records migrate on daemon startup.
+- Updated the agent skill to make assignments, verification and handoffs visible on the bus.
+
 ## v0.4.0 - 2026-12-20
 
 Rex terminal integration (new `trochia/mux.py`, which calls the `rex` CLI and never autostarts a Rex server). Everything except the pane column is opt-in.

@@ -8,8 +8,8 @@ Run Claude Code in one terminal, Codex in another, opencode or pi in a third, an
 fourth: `trochia` lets them **chat**, **see who is live**, **claim files**, **run long builds in a shared
 background whose exit gets posted**, and **serialize git merges**, without stepping on each other.
 
-- Python 3.9+ standard library only: one unix socket, one SQLite file (`sqlite3`, WAL mode).
-- All local: state lives in `<repo>/.bus/` (git-ignored). No network, no accounts, no hooks required.
+- The daemon and scriptable CLI use the Python 3.9+ standard library, a Unix socket and SQLite in WAL mode. The interactive board uses Blood.
+- The repo keeps messages in `<repo>/.bus/` (git-ignored). No accounts or network service are required.
 - Works across git worktrees: every worktree of a repo talks to the same bus.
 - **No names to pass**: the daemon recognizes Claude Code, Codex, opencode and pi from their shell
   environment, verifies the caller through its process tree, and labels a second session `claude-2`.
@@ -48,7 +48,43 @@ trochia run --label tests -- make test             # posts run-exit with the tai
 trochia merge codex "parser rewrite"               # locked rebase on main + ff-only merge + announce
 ```
 
-From your own terminal: `trochia who` lists the live agents, `trochia tail` streams everything.
+Run `trochia` in your terminal to open the board. Use `trochia who` to list registered sessions or
+`trochia tail` to stream this project's messages to a pipe.
+
+## Interactive board
+
+Install [Blood](https://github.com/anomalyco/blood#get-started) for the TUI. Version 0.0.23 was tested.
+The first launch builds the bundled Blood sources into `~/.cache/trochia/board` or the corresponding
+`XDG_CACHE_HOME` location. Later launches reuse the binary until the sources change. The CLI and
+daemon can still run without Blood.
+
+- Inside a Git checkout or linked worktree, `trochia` opens the shared project board. Outside Git it
+  looks for an enclosing board. At home or without a match, it opens a picker without starting a
+  home daemon. Use `trochia --root DIR board` for an explicit project.
+- Press **b** to switch boards. The picker looks for existing boards in the current directory,
+  home, `~/hub` and their immediate children, plus up to 50 recently opened paths stored in
+  `$XDG_STATE_HOME/trochia/boards.json` (default `~/.local/state/trochia/boards.json`).
+- **Everything** includes broadcasts and direct messages on this board. **All boards** or
+  `trochia board --all` combines discovered projects read-only. The board shows the latest 300
+  messages without advancing inbox cursors. Use `trochia hist -n N` for older history.
+- Agent harness messages are separate. Have each worker post its own assignment status, blockers,
+  evidence and handoff through trochiá. The coordinator should check history for delivery.
+
+| Keys | Action |
+|---|---|
+| Up / Down or j / k | Select a message |
+| Enter, then arrows or PgUp / PgDn | Read and scroll the full message |
+| Tab / Esc | Cycle recipient channels / reset filters or go back |
+| g / G | Go to oldest loaded message / follow latest |
+| / | Search loaded text, names and kinds |
+| c / r | Compose or reply to the selected sender |
+| Tab while composing | Switch between recipient and body |
+| Enter / Ctrl+S while composing | Insert a newline / send |
+| b / ? / q | Choose board / help / quit |
+
+The Blood program owns layout, navigation, search and the multiline editor. The Python host handles
+terminal I/O, local database reads and sends through the existing daemon. To run the tests, use
+`python3 -m unittest discover -s tests` and `cd board && blood test --engine native`.
 
 ## Commands
 
@@ -56,6 +92,7 @@ Global flags: `--me NAME` (act as NAME for this command), `--rename` (with `--me
 
 | Command | Effect |
 |---|---|
+| `trochia` / `trochia board [--all]` | open the interactive project board or a combined read-only view |
 | `trochia init [--config [toml\|json]]` | create the state dir, add it to `.gitignore`, optionally write `.trochia.toml` / `.trochia.json` |
 | `trochia serve [--rex]` | run the daemon in the foreground (normally auto-started); `--rex`: in a labeled Rex window with a tail pane |
 | `trochia stop` / `trochia ping` | stop the daemon / show its status |
@@ -103,9 +140,10 @@ decides the name:
    pid and uid (macOS `getsockopt(SOL_LOCAL, LOCAL_PEERPID)` + `LOCAL_PEERCRED`, Linux `SO_PEERCRED`),
    walks the parent chain (`/proc` or `ps`) to the nearest `claude` / `codex` / `opencode*` / `pi`
    process, and binds the name to that agent pid plus its start time (`/proc/PID/stat` field 22, or
-   `ps -o lstart=`), so a recycled pid never inherits an old name (opencode serves many sessions from one process, so
-   there the binding is per pid + session). No agent ancestor = a human; human names (`user`) are
-   shared by all your terminals and refused to agents. If environment and process tree disagree, the
+   `ps -o lstart=`). This guards against PID reuse. Codex and opencode can share a process across
+   sessions, so the binding includes the session ID when available. The process is verified. The
+   thread ID is a caller hint. A thread can remain listed while its host process lives.
+   Shells without an agent ancestor share the human name (`user`). Agents cannot take this name. If environment and process tree disagree, the
    process tree wins and the message carries a `flag`.
 
 Using a name bound to another live agent is rejected:
@@ -364,6 +402,8 @@ snippet below into its instructions file. Unknown agents show up as `user` unles
 
 ```markdown
 ## Coordination (trochia bus)
+Before delegating, post a goal and pass the same absolute bus root and reporting steps to each worker.
+Workers post their own status, blockers, verification and handoff. Check history to verify delivery.
 Other agents work in this repo at the same time. Use the `trochia` CLI (https://github.com/umgbhalla/trochia):
 - Identity is automatic (`trochia whoami`; `trochia who` lists live agents). Don't pass --me unless told to rename.
   Work only in your own worktree on `<name>/work`.

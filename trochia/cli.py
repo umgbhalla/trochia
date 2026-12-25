@@ -16,7 +16,7 @@ to = agent name or "all". `from` is decided by the daemon from the caller's proc
 """
 import argparse, asyncio, glob, hashlib, json, os, re, signal, socket, subprocess, sys, time, uuid
 
-from trochia import __version__, DISPLAY_NAME, ident, mux, store
+from trochia import __version__, DISPLAY_NAME, config, ident, mux, store
 from trochia.config import DEFAULTS, ENV, resolve
 
 C = None  # resolved config
@@ -87,6 +87,13 @@ class Bus:
         self.sessions = {r["key"]: {k: r[k] for k in r.keys() if k != "key"} for r in self.db.execute("SELECT * FROM sessions")}
         for e in self.sessions.values():
             e["pane"] = mux.loads(e.get("pane"))
+        # v0.4 tracked one Codex process even when it served many threads.
+        for key, e in list(self.sessions.items()):
+            if e["client"] == "codex" and e.get("sid") and key == "codex:%s" % e["agent_pid"]:
+                thread = key + ":" + e["sid"]
+                self.db.execute("UPDATE OR IGNORE sessions SET key=? WHERE key=?", (thread, key))
+                self.sessions.setdefault(thread, e)
+                self.del_session(key)
         self.pend = {}     # name -> pending nudge {n, senders, kinds}
         self.nstate = {}   # name -> {last, hour: [t], sent: [t since the agent last read]}
         self.ntask = {}    # name -> scheduled nudge task
@@ -1204,7 +1211,8 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true", help="raw JSON output where supported")
     ap.add_argument("-V", "--version", action="version", version="%s %s" % (DISPLAY_NAME, __version__))
     sp = ap.add_subparsers(dest="cmd", metavar="COMMAND")
-    sp.required = True
+    board = sp.add_parser("board", help="interactive message board (default in a terminal)")
+    board.add_argument("--all", action="store_true", help="read across known local projects")
     sv = sp.add_parser("serve", help="run the daemon in the foreground (--rex: in a labeled Rex window)")
     sv.add_argument("--rex", "--mux", dest="mux", action="store_true", help="host the daemon in a Rex window \"bus:<repo>\" with a tail pane")
     sp.add_parser("stop", help="stop the daemon")
@@ -1263,6 +1271,14 @@ def main(argv=None):
     cfg["rename"] = a.rename
     setup(cfg)
 
+    if a.cmd == "board" or a.cmd is None:
+        if a.cmd is None and not sys.stdin.isatty():
+            return ap.print_help()
+        from trochia.board import launch
+        explicit = bool(a.root or a.state_dir or os.getenv("BUS_ROOT") or os.getenv("BUS_STATE_DIR")
+                        or cfg["root"] != (config.git_main_root() or os.getcwd()) or cfg["state_dir"] != ".bus")
+        return launch(cfg, explicit, getattr(a, "all", False),
+                      {"me": a.me, "autostart": False if a.no_autostart else None})
     if a.cmd == "serve":
         if a.mux:
             return 0 if serve_mux() else 1

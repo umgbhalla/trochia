@@ -1,0 +1,155 @@
+namespace board
+
+priv const RESET: str = "\u{1b}[0m"
+priv const MID: str = "\u{1b}[38;5;109m"
+priv const BRIGHT: str = "\u{1b}[1;38;5;123m"
+priv const GOLD: str = "\u{1b}[1;38;5;222m"
+priv const GREEN: str = "\u{1b}[1;38;5;114m"
+priv const BAR: str = "\u{1b}[48;5;24;38;5;231;1m"
+
+priv fn pad(t: str, w: u64) -> str {
+    let out = clip(t, w)
+    let n = cells(out)
+    if n < w { for _ in n..w { out.push(" ") } }
+    out
+}
+
+priv fn tint(k: str) -> str {
+    if k == "ask" || k == "goal" { return GOLD.clone() }
+    if k == "done" || k == "verify" || k == "answer" { return GREEN.clone() }
+    if k == "status" { return MID.clone() }
+    BRIGHT.clone()
+}
+
+priv fn heading(m: Message, w: u64, active: bool) -> str {
+    let mark = if active { "▸ " } else { "  " }
+    let label = clip("${m.sender}${m.mark} → ${m.to}", w - 20)
+    let kind = clip(m.kind, 9)
+    let color = tint(m.kind)
+    let time = clip(m.time, 5)
+    let style = if active { BRIGHT.clone() } else { "\u{1b}[1m" }
+    "${style}$mark$label$RESET  $color$kind$RESET  $MID$time$RESET"
+}
+
+priv fn feed(mut out: Vec<str>, s: State, history: Vec<Message>, ids: Vec<u64>, w: u64, h: u64) {
+    if ids.is_empty() {
+        out.push(if s.query.is_empty() { clip("  No messages yet. Press c to write.", w) } else { clip("  No matches. Esc clears search.", w) })
+        return
+    }
+    // Layout starts at the selected message. Fill above it first when following.
+    let limit = if h < 9 { 2u64 } else { 4u64 }
+    let start = s.selected
+    let used = 1 + std.num.min(limit, wrap(history[ids[start]].body, w - 4).len())
+    while start > 0 && used + 2 <= h {
+        let size = 1 + std.num.min(limit, wrap(history[ids[start - 1]].body, w - 4).len())
+        if used + size > h { break }
+        used += size
+        start -= 1
+    }
+    let base = out.len()
+    for i in start..ids.len() {
+        let left = h - (out.len() - base)
+        if left < 2 { break }
+        let m = history[ids[i]]
+        out.push(heading(m, w, i == s.selected))
+        let lines = wrap(m.body, w - 4)
+        let n = std.num.min(lines.len(), std.num.min(left - 1, limit))
+        let rail = if i == s.selected { "${BRIGHT}▎$RESET" } else { " " }
+        for j in 0..n {
+            if j + 1 == n && n < lines.len() {
+                let preview = clip(lines[j], w - 13)
+                out.push("$rail  $preview ${MID}… Enter$RESET")
+            } else {
+                out.push("$rail  ${lines[j]}")
+            }
+        }
+    }
+}
+
+priv fn detail(mut out: Vec<str>, mut s: State, m: Message, w: u64, h: u64) {
+    out.push(heading(m, w, true))
+    let lines = wrap(m.body, w - 4)
+    let page = h - 1
+    let last = if lines.len() > page { lines.len() - page } else { 0 }
+    s.scroll = std.num.min(s.scroll, last)
+    for i in s.scroll..std.num.min(lines.len(), s.scroll + page) {
+        out.push("   ${lines[i]}")
+    }
+}
+
+priv fn compose(mut out: Vec<str>, s: State, w: u64, h: u64) {
+    let caret = if s.edit_target { "▏" } else { "" }
+    let recipient = clip("To  ${s.target}$caret    ${s.kind}", w - 2)
+    out.push(" $BRIGHT$recipient$RESET")
+    let body = s.draft[0..s.cursor].clone()
+    if !s.edit_target { body.push("▏") }
+    body.push(s.draft[s.cursor..s.draft.len()])
+    let lines = wrap(body, w - 4)
+    let focus = 0u64
+    for i in 0..lines.len() { if lines[i].contains("▏") { focus = i } }
+    let from = if focus + 2 > h { focus + 2 - h } else { 0 }
+    for i in from..std.num.min(lines.len(), from + h - 1) {
+        out.push("${BRIGHT}▎$RESET  ${lines[i]}")
+    }
+}
+
+pub fn render(mut s: State, e: Event, history: Vec<Message>, ids: Vec<u64>) -> str {
+    if e.cols < 30 || e.rows < 5 { return clip("Enlarge pane · q quit", e.cols) }
+    let w = e.cols - 1
+    let rows = Vec.with_capacity<str>(e.rows)
+    let mode = if s.mode == "boards" { "Choose a board" } else { e.label.clone() }
+    let scope = if s.channel.is_empty() { e.status.clone() } else { "to ${s.channel}" }
+    let badge = if s.mode == "boards" { "local" } else if s.follow { scope.clone() } else { "$scope · paused · G live" }
+    let title = if w >= 52 { " trochiá   /   $mode    ·    $badge" } else { " $mode  ·  $badge" }
+    rows.push("$BAR${pad(title, w)}$RESET")
+    let footer = if w >= 73 { " ↑↓ move  Enter open  c write  r reply  / find  b boards  ? help  q quit" } else if w >= 55 { " ↑↓ move  Enter open  c write  r reply  / find  b  ?  q" } else { " ↑↓  Enter  c  /  Tab  b  ?  q" }
+    if e.rows >= 8 && s.mode == "browse" {
+        let targets: Vec<str> = []
+        for m in history { if !targets.contains(m.to) { targets.push(m.to.clone()) } }
+        let tabs = if s.channel.is_empty() { "[Everything]" } else { "Everything" }
+        for target in targets {
+            let name = if target == "all" { "Broadcast" } else { "→ $target" }
+            if s.channel == target { tabs.push("   [$name]") } else { tabs.push("   $name") }
+        }
+        let position = if ids.is_empty() { 0 } else { s.selected + 1 }
+        let count = "$position/${ids.len()}"
+        let strip = pad(" Tab   $tabs", w - cells(count) - 2)
+        rows.push("$MID$strip ${BRIGHT}$count$RESET")
+    }
+    if e.read_only { footer = " ↑↓ move  Enter open  / find  Tab channel  b boards  q quit" }
+    if s.mode == "search" || !s.query.is_empty() {
+        let units = if ids.len() == 1 { "match" } else { "matches" }
+        let q = clip(" / ${s.query}   ·   ${ids.len()} $units", w)
+        rows.push("$GOLD$q$RESET")
+    }
+    if !e.notice.is_empty() { rows.push("$GOLD${clip(e.notice, w)}$RESET") }
+    let h = e.rows - rows.len() - 1
+    if s.mode == "boards" {
+        footer = " ↑↓ choose   Enter open   Esc back   q quit"
+        if e.boards.is_empty() {
+            rows.push(clip("  No boards yet. Run trochia in a project.", w))
+        }
+        let first = if s.board_index >= h { s.board_index + 1 - h } else { 0 }
+        for i in first..std.num.min(first + h, e.boards.len()) {
+            let name = clip(e.boards[i], w - 4)
+            if i == s.board_index { rows.push(" ${BRIGHT}▸ $name$RESET") }
+            else { rows.push("   $name") }
+        }
+    } else if s.mode == "help" {
+        footer = " Esc back"
+        let help = ["↑↓  j/k    Select a message", "Enter      Open full text · ↑↓ or PgUp/PgDn scroll", "g / G      Oldest / follow latest", "Tab        Cycle recipients · Esc resets", "/          Filter sender, recipient, kind or text", "c / r      Write / reply to sender", "Tab        Edit recipient or body", "Enter      New line in draft · Ctrl+S sends", "b          Switch project board", "Esc        Back or clear filter · q quits"]
+        for i in 0..std.num.min(h, help.len()) { rows.push(" ${clip(help[i], w - 1)}") }
+    } else if s.mode == "compose" {
+        footer = " ^S send   Enter newline   Tab recipient   Esc back"
+        compose(mut rows, s, w, h)
+    } else if s.mode == "detail" && !ids.is_empty() {
+        footer = " ↑↓ scroll   PgUp/PgDn page   Esc back"
+        detail(mut rows, mut s, history[ids[s.selected]], w, h)
+    } else {
+        if s.mode == "search" { footer = " Type to filter   Enter apply   Esc clear" }
+        feed(mut rows, s, history, ids, w, h)
+    }
+    for _ in rows.len()..(e.rows - 1) { rows.push("") }
+    rows.push("$MID${clip(footer, w)}$RESET")
+    std.text.join(rows, "\n")
+}

@@ -128,7 +128,7 @@ if [ -z "$NO_CLI" ]; then
   if [ -z "$NO_UV" ] && command -v uv >/dev/null 2>&1; then
     if [ -n "$SRC" ]; then target="$SRC"; else target="git+https://github.com/$REPO@$REF"; fi
     remove_shim
-    uv tool install --force --quiet "$target"
+    uv tool install --force --reinstall --quiet "$target"
     UVBIN=$(python3 -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$(uv tool dir --bin 2>/dev/null || echo "$HOME/.local/bin")")
     say "installed with uv tool ($target): $UVBIN/trochia"
     install_alias "$UVBIN/trochia" "$UVBIN"
@@ -138,7 +138,7 @@ if [ -z "$NO_CLI" ]; then
     fetch_src
     rm -rf "$SHARE"
     mkdir -p "$SHARE" "$BIN"
-    cp -R "$SRCDIR/trochia" "$SRCDIR/bin" "$SHARE/"
+    cp -R "$SRCDIR/trochia" "$SRCDIR/bin" "$SRCDIR/board" "$SHARE/"
     find "$SHARE" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
     rm -f "$SHARE/bin/bus"  # v0.2 launcher; the alias is a symlink to trochia now
     chmod +x "$SHARE/bin/trochia"

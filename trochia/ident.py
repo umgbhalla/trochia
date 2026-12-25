@@ -23,7 +23,7 @@ PROBES = {
     "pi": (("PI_CODING_AGENT", "PI_SESSION_ID"), ("PI_SESSION_ID",)),
 }
 # Agents whose one process serves many sessions (opencode server): bind names per (pid, session).
-MULTI_SESSION = ("opencode",)
+MULTI_SESSION = ("opencode", "codex")
 INTERPRETERS = ("node", "nodejs", "bun", "deno", "python", "python3")
 
 

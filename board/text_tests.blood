@@ -1,0 +1,36 @@
+test "display cell widths and clipping" {
+    assert board.cells("hello") == 5
+    assert board.cells("界a") == 3
+    assert board.cells("é") == 1
+    assert board.clip("界abc", 3) == "界…"
+    assert board.clip("abc", 1) == "…"
+    assert board.clip("abc", 0) == ""
+    assert board.clean("a\nb\tc") == "a b c"
+}
+
+test "wrap lines words unicode and controls" {
+    let rows = board.wrap("  hi there\n\n界界x\t!", 5)
+    assert rows.len() == 5
+    assert rows[0] == "  hi"
+    assert rows[1] == "there"
+    assert rows[2] == ""
+    assert rows[3] == "界界x"
+    assert rows[4] == "    !"
+    let long = board.wrap("abcdef", 3)
+    assert long.len() == 2
+    assert long[0] == "abc"
+    assert long[1] == "def"
+    let narrow = board.wrap("界", 1)
+    assert narrow[0] == "界"
+}
+
+test "wrap long text and trailing blank lines" {
+    let input: str = ""
+    for i in 0..10000 { input.push("word ") }
+    input.push("end\n")
+    let rows = board.wrap(input, 9)
+    assert rows.len() == 5002
+    assert rows[0] == "word word"
+    assert rows[5000] == "end"
+    assert rows[5001] == ""
+}

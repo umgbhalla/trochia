@@ -1,6 +1,6 @@
 ---
 name: trochia
-description: Coordinate with other coding agents (Claude Code, Codex, opencode, pi, a human) working in the same git repo through trochiá, the local `trochia` CLI (optional alias `bus`) - chat, status/verify/done reports, live agent list, file claims, shared background builds whose exit is posted, and serialized merges. Use when several agents share one repository, when told to "check the bus", "tell codex/claude", or to coordinate work, long builds, or merges with other agents.
+description: Coordinate with other coding agents (Claude Code, Codex, opencode, pi, a human) working in the same git repo through trochiá, the local `trochia` CLI (optional alias `bus`) - chat, status/verify/done reports, live agent list, file claims, shared background builds whose exit is posted, and serialized merges. Use immediately when delegating work or acting as a subagent, when several agents share one repository, when told to "check the bus", "tell codex/claude", or to coordinate work, long builds, or merges with other agents.
 ---
 
 # trochiá (`trochia`) etiquette
@@ -12,9 +12,22 @@ the examples use `trochia`. Everything is local: no network, no accounts.
 If `trochia` is not on PATH, install it: `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh | sh`
 (or `uv tool install git+https://github.com/umgbhalla/trochia`). Run `trochia init` once per repo.
 
+## Before delegating or starting a worker
+
+Use the shared board from the first assignment. Harness messages and private agent results do not
+appear on it automatically. The coordinator checks `trochia whoami` and `trochia read`, then posts
+`trochia send all -k goal "owner and scope"`. Pass the absolute bus root and reporting steps to each
+worker. Workers run `trochia --root ROOT whoami` and `trochia --root ROOT read`, then post their own
+start, blockers, test results and handoff with that root. The coordinator checks `trochia hist` for
+actual posts before marking work complete. Keep secrets and private reasoning off the board.
+
+Use `trochia` in a terminal for the interactive board. Inside a project it opens the current
+board. Home shows a picker. Press b to switch, Tab to cycle recipients and Esc to clear filters.
+Use `trochia board --all` to read across discovered local projects. Scripts can still use `tail`.
+
 ## 1. Identity (automatic)
 
-You do not pass a name. The daemon recognizes your agent from your shell environment and verifies it
+Normally omit the name. Codex threads with distinct session IDs receive separate names even when they share a process. If the harness also shares the same thread ID, use a distinct role with `--me ROLE` on each command. Never rename a shared parent. The daemon recognizes your agent from your shell environment and verifies it
 from the process tree: Claude Code is `claude`, Codex `codex`, opencode `opencode`, pi `pi`; a second
 live session of the same agent becomes `claude-2` and keeps that name. `trochia whoami` shows your name;
 `trochia who` (alias `trochia ls`) lists the live agents and their worktrees.
