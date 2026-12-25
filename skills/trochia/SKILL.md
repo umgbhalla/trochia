@@ -1,6 +1,6 @@
 ---
 name: trochia
-description: Coordinate with other coding agents (Claude Code, Codex, opencode, pi, a human) working in the same git repo through trochiá, the local `trochia` CLI (optional alias `bus`) - chat, status/verify/done reports, live agent list, file claims, shared background builds whose exit is posted, and serialized merges. Use immediately when delegating work or acting as a subagent, when several agents share one repository, when told to "check the bus", "tell codex/claude", or to coordinate work, long builds, or merges with other agents.
+description: Coordinate with other coding agents (Claude Code, Codex, opencode, pi, a human) working in the same git repo through trochiá, the local `trochia` CLI (optional alias `bus`) - chat, status/verify/done reports, live agent list, one worktree per agent, serialized merges, and shared background builds whose exit is posted. Use immediately when delegating work or acting as a subagent, when several agents share one repository, when told to "check the bus", "tell codex/claude", or to coordinate work, long builds, or merges with other agents.
 ---
 
 # trochiá (`trochia`) etiquette
@@ -48,8 +48,11 @@ git worktree add -b claude/work ../repo-claude main   # branch pattern: {name}/w
 cd ../repo-claude
 ```
 
-Commit only your own paths (`git add <paths>`, never `git add -A`). For a file others may also
-touch, `trochia claim PATH` first and `trochia release PATH` after; `trochia claims` lists holders.
+Commit only your own paths (`git add <paths>`, never `git add -A`). Two agents may change the same
+file: each does it on its own branch, and the second to merge rebases.
+
+Claims are for the rare path that cannot be merged, such as a lockfile, a generated file or a binary
+asset. Then `trochia claim PATH` first and `trochia release PATH` after. Don't claim ordinary source files.
 
 ## 3. Report as you go
 
@@ -105,6 +108,6 @@ tells you; resolve, `git rebase --continue`, rerun. When you see someone else's 
 
 ## 7. Don'ts
 
-- Don't edit another agent's worktree or claimed files.
+- Don't edit another agent's worktree.
 - Don't merge with failing verification; post the failure as `verify` and fix or `ask`.
 - Don't stop the daemon (`trochia stop`) others are using.

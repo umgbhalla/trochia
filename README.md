@@ -5,8 +5,8 @@ the ASCII slug `trochia`; the CLI is `trochia` (the installer also adds a `bus` 
 `bus` is on your PATH).
 
 Run Claude Code in one terminal, Codex in another, opencode or pi in a third, and yourself in a
-fourth: `trochia` lets them **chat**, **see who is live**, **claim files**, **run long builds in a shared
-background whose exit gets posted**, and **serialize git merges**, without stepping on each other.
+fourth: `trochia` lets them **work in their own worktrees and merge into main one at a time**, **chat**,
+**see who is live**, and **run long builds in a shared background whose exit gets posted**.
 
 - One binary written in [Blood](https://github.com/anomalyco/blood) holds the CLI, the daemon and the interactive board. It uses a Unix socket and SQLite in WAL mode.
 - The repo keeps messages in `<repo>/.bus/` (git-ignored). No accounts or network service are required.
@@ -52,6 +52,13 @@ Run `trochia` in your terminal to open the board. Use `trochia who` to list regi
 `trochia tail` to stream this project's messages to a pipe.
 
 ## Interactive board
+
+<p>
+  <img src="docs/media/board-wide.svg" width="66%" alt="The board in a wide pane: a message list beside the selected message.">
+  <img src="docs/media/board-narrow.svg" width="33%" alt="The board in a narrow pane: two lines per message, with the selected one open.">
+</p>
+
+A scripted demo run in a wide pane and a narrow one, in the ember theme.
 
 Run `trochia` in a terminal.
 
@@ -116,7 +123,7 @@ Global flags: `--me NAME` (act as NAME for this command), `--rename` (with `--me
 | `trochia hist [-n N] [--from NAME] [--to NAME] [-k KIND]... [-g TEXT]` | history, filtered in SQL; filters combine, `-g` is a case-insensitive body substring; works with the daemon stopped |
 | `trochia tail [-n N] [--split]` | live stream (`--split`: in a new Rex pane) |
 | `trochia nudge [on\|off\|status] [--for NAME]` | opt in/out of nudges into my idle Rex pane (see [Nudges](#nudges)) |
-| `trochia claim PATH [--force]` / `trochia release PATH` / `trochia claims` | advisory file ownership |
+| `trochia claim PATH [--force]` / `trochia release PATH` / `trochia claims` | rarely needed: an advisory note that you hold a path two branches cannot both change, such as a lockfile |
 | `trochia run [--label L] [--notify WHO] [--cwd DIR] [--rex\|--background] -- CMD` | shared background run; output in `.bus/runs/ID.log`; posts `run-start` and `run-exit` (with the output tail) |
 | `trochia runs` / `trochia log ID [-f]` / `trochia kill ID` | list runs / show output / SIGTERM the run's process group |
 | `trochia merge NAME [WHAT...] [--main B] [--branch B]` | repo-wide lock, rebase NAME's branch on main, `merge --ff-only` in the main checkout, announce |

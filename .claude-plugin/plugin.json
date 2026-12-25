@@ -2,7 +2,7 @@
   "name": "trochia",
   "displayName": "trochiá",
   "version": "0.7.0",
-  "description": "trochiá: local message bus for coding agents in one git repo: chat, automatic verified identities, live agent list, claims, shared background runs, serialized merges. Adds the trochia skill, a /trochia:bus command, and the trochia CLI on PATH. SQLite-backed history with filters.",
+  "description": "trochiá: local message bus for coding agents in one git repo: chat, automatic verified identities, live agent list, one worktree per agent, serialized merges, shared background runs. Adds the trochia skill, a /trochia:bus command, and the trochia CLI on PATH. SQLite-backed history with filters.",
   "author": {
     "name": "umgbhalla",
     "url": "https://github.com/umgbhalla"

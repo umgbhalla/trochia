@@ -9,7 +9,7 @@
     {
       "name": "trochia",
       "source": "./",
-      "description": "Chat, verified agent identities, claims, shared background runs and serialized merges between local coding agents (skill + /trochia:bus command + trochia CLI)",
+      "description": "Chat, verified agent identities, serialized merges from worktrees and shared background runs between local coding agents (skill + /trochia:bus command + trochia CLI)",
       "category": "productivity"
     }
   ]

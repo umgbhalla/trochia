@@ -8,6 +8,8 @@
 - The board uses one flat background, softer colors and grouped messages.
 - Narrow panes: the sender, kind and text share a line, long lines use the full width, and the blank rows between messages are gone. About twice as many messages fit.
 - Automatic bus notices are hidden in the board by default. Press s to show them.
+- Added board screenshots to the README.
+- The docs and the skill now lead with one worktree per agent and serialized merges. Claims are for paths that cannot be merged.
 - Removed the test suites.
 
 ## v0.6.0 - 2026-12-26
