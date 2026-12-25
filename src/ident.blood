@@ -1,0 +1,177 @@
+namespace trochia
+
+/// The nearest agent above a process, or a `trochia run` child met first (`run`).
+pub struct Hit {
+    pub client: str = ""
+    pub pid: i64
+    pub run: bool = false
+}
+
+/// One opencode or codex process serves many sessions, so their names are per session.
+pub fn multi_session(client: str) -> bool { client == "opencode" || client == "codex" }
+
+/// The agent this process runs under, from its environment (and ancestry when several match).
+pub fn detect() -> Hints needs { Sys } {
+    let found: Map<str, Option<str>> = Map.new()
+    ident_probe(mut found, "claude", ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID"], ["CLAUDE_CODE_SESSION_ID"])
+    ident_probe(mut found, "codex", ["CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_SANDBOX"], ["CODEX_THREAD_ID", "CODEX_SESSION_ID"])
+    ident_probe(mut found, "opencode", ["OPENCODE", "OPENCODE_SESSION_ID"], ["OPENCODE_SESSION_ID"])
+    ident_probe(mut found, "pi", ["PI_CODING_AGENT", "PI_SESSION_ID"], ["PI_SESSION_ID"])
+    let client = ident_choose(found)
+    let sid: Option<str> = .None
+    if client is .Some(c) {
+        sid = (found.get_str(c) ?? .None).clone()
+    }
+    if env("BUS_CLIENT") is .Some(c) { client = .Some(c) }
+    if env("BUS_SESSION") is .Some(s) { sid = .Some(s) }
+    Hints { client: client, sid: sid, env: found }
+}
+
+priv fn ident_probe(mut found: Map<str, Option<str>>, name: str, marks: [str], sids: [str]) needs { Sys } {
+    let present = false
+    for k in marks { if env(k) is .Some(_) { present = true } }
+    if !present { return }
+    let sid: Option<str> = .None
+    for k in sids {
+        sid = env(k)
+        if sid is .Some(_) { break }
+    }
+    found.insert(name.clone(), sid)
+}
+
+priv fn ident_choose(found: Map<str, Option<str>>) -> Option<str> needs { Sys } {
+    if found.len() == 1 {
+        for (name, _) in found.entries() { return .Some(name.clone()) }
+    }
+    if found.len() == 0 { return .None }
+    let stops: Vec<i64> = []
+    if find_agent(std.sys.Process.pid().to_i64(), stops) is .Some(hit) {
+        if found.contains(hit.client) { return .Some(hit.client.clone()) }
+    }
+    for name in ["codex", "opencode", "pi", "claude"] {
+        if found.contains(name) { return .Some(name.clone()) }
+    }
+    .None
+}
+
+priv struct IdentProc {
+    ppid: i64
+    comm: str
+    argv: Option<Vec<str>> = .None
+}
+
+priv fn ident_has_proc() -> bool needs { Sys } { is_dir("/proc/self") }
+
+priv fn ident_ps(args: Vec<str>) -> str needs { Sys } {
+    let argv: Vec<str> = ["ps"]
+    for a in args { argv.push(a.clone()) }
+    run(argv, "", 5000).out.clone()
+}
+
+priv fn ident_stat_fields(pid: i64) -> Option<Vec<str>> needs { Sys } {
+    let .Some(stat) = read_text("/proc/$pid/stat") else { return .None }
+    let parts = stat.split(")")
+    if parts.len() < 2 { return .None }
+    .Some(std.text.split_whitespace(parts[parts.len() - 1]))
+}
+
+priv fn ident_proc_linux(pid: i64) -> Option<IdentProc> needs { Sys } {
+    let .Some(fields) = ident_stat_fields(pid) else { return .None }
+    if fields.len() < 2 { return .None }
+    let ppid = try { std.text.parse_i64(fields[1])? } catch { _ => return .None }
+    let .Some(comm) = read_text("/proc/$pid/comm") else { return .None }
+    let .Some(cmdline) = read_text("/proc/$pid/cmdline") else { return .None }
+    let argv: Vec<str> = []
+    for a in cmdline.split("\0") { if !a.is_empty() { argv.push(a.clone()) } }
+    .Some(IdentProc { ppid: ppid, comm: comm.trim().clone(), argv: .Some(argv) })
+}
+
+priv fn ident_number(text: str) -> Option<i64> {
+    try { let n = std.text.parse_i64(text)?; if n >= 0 { .Some(n) } else { .None } } catch { _ => .None }
+}
+
+/// All processes from one `ps` call. A command name may contain spaces.
+priv fn ident_table() -> Map<i64, IdentProc> needs { Sys } {
+    let out: Map<i64, IdentProc> = Map.new()
+    for line in ident_ps(["-axo", "pid=,ppid=,comm="]).split("\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() < 3 { continue }
+        let .Some(pid) = ident_number(words[0]) else { continue }
+        let .Some(ppid) = ident_number(words[1]) else { continue }
+        let rest = line.trim()
+        rest = rest[words[0].len()..rest.len()].trim()
+        rest = rest[words[1].len()..rest.len()].trim()
+        out.insert(pid, IdentProc { ppid: ppid, comm: rest.clone() })
+    }
+    out
+}
+
+priv fn ident_argv(pid: i64) -> Vec<str> needs { Sys } {
+    std.text.split_whitespace(ident_ps(["-o", "args=", "-p", "$pid"]))
+}
+
+/// Agent name for one process.
+priv fn ident_classify(pid: i64, p: IdentProc) -> Option<str> needs { Sys } {
+    let b = std.text.lower(base_name(p.comm))
+    if b == "claude" || b == "claude.exe" { return .Some("claude") }
+    if b == "codex" { return .Some("codex") }
+    if b.starts_with("opencode") { return .Some("opencode") }
+    if b == "pi" { return .Some("pi") }
+    let interpreter = b == "bun" || b == "deno" || b.starts_with("python") || b.starts_with("node")
+    if !interpreter { return .None }
+    let argv = if p.argv is .Some(a) { a.clone() } else { ident_argv(pid) }
+    // pi sets process.title = "pi"
+    if argv.len() > 0 && std.text.lower(base_name(argv[0])) == "pi" { return .Some("pi") }
+    if argv.len() < 2 { return .None }
+    let x = argv[1].clone()
+    if x.contains("pi-coding-agent") || base_name(x) == "pi" { return .Some("pi") }
+    if x.contains("@anthropic-ai/claude-code") { return .Some("claude") }
+    if x.contains("@openai/codex") { return .Some("codex") }
+    if std.text.lower(base_name(x)).contains("opencode") { return .Some("opencode") }
+    .None
+}
+
+/// Walks up from `pid` to an agent, or to a pid in `stops`.
+pub fn find_agent(pid: i64, stops: Vec<i64>) -> Option<Hit> needs { Sys } {
+    let linux = ident_has_proc()
+    let table: Map<i64, IdentProc> = if linux { Map.new() } else { ident_table() }
+    let at = pid
+    for _ in 0..64 {
+        if at <= 1 { break }
+        let found: Option<IdentProc> = if linux { ident_proc_linux(at) } else if table.contains(at) {
+            try { let p = table.get(at)?; .Some(IdentProc { ppid: p.ppid, comm: p.comm.clone() }) } catch { _ => .None }
+        } else { .None }
+        let .Some(p) = found else { break }
+        for s in stops { if s == at { return .Some(Hit { pid: at, run: true }) } }
+        if ident_classify(at, p) is .Some(client) { return .Some(Hit { client: client, pid: at }) }
+        at = p.ppid
+    }
+    .None
+}
+
+/// The agent name of one live process.
+pub fn agent_of(pid: i64) -> Option<str> needs { Sys } {
+    if ident_has_proc() {
+        let .Some(p) = ident_proc_linux(pid) else { return .None }
+        return ident_classify(pid, p)
+    }
+    let comm = ident_ps(["-o", "comm=", "-p", "$pid"]).trim().clone()
+    if comm.is_empty() { return .None }
+    ident_classify(pid, IdentProc { ppid: 0, comm: comm })
+}
+
+/// Start time of a process as an opaque string. Must equal what the Python version stored.
+pub fn proc_start(pid: i64) -> Option<str> needs { Sys } {
+    if ident_has_proc() {
+        // Field 22 of stat: clock ticks since boot.
+        let .Some(fields) = ident_stat_fields(pid) else { return .None }
+        return if fields.len() > 19 { .Some(fields[19].clone()) } else { .None }
+    }
+    let words = std.text.split_whitespace(ident_ps(["-o", "lstart=", "-p", "$pid"]))
+    let out = ""
+    for w in words {
+        if !out.is_empty() { out.push(" ") }
+        out.push(w)
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}

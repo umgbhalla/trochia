@@ -1,0 +1,775 @@
+namespace trochia
+
+// kind: "" no value, "one", "many" (all following words), "opt" (value may be left out).
+priv struct Opt {
+    flags: str
+    key: str
+    kind: str = ""
+    meta: str = ""
+    help: str = ""
+}
+
+priv struct Spec {
+    name: str
+    help: str
+    opts: Vec<Opt>
+    // Positionals: "name" required, "name?" optional, "name*" any number, "name..." the rest of the line.
+    pos: Vec<str>
+}
+
+priv struct Args {
+    cmd: str = ""
+    vals: Map<str, Vec<str>> = Map.new()
+}
+
+priv fn Args.has(a: Args, key: str) -> bool { a.vals.contains(key) }
+
+priv fn Args.all(a: Args, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    try { for v in a.vals.get_str(key)? { out.push(v.clone()) } } catch { _ => () }
+    out
+}
+
+priv fn Args.get(a: Args, key: str) -> Option<str> {
+    let list = a.all(key)
+    if list.is_empty() { .None } else { .Some(list[list.len() - 1].clone()) }
+}
+
+priv fn Args.text(a: Args, key: str) -> str { a.get(key) ?? "" }
+
+priv fn Args.put(mut a: Args, key: str, value: Option<str>, keep: bool) {
+    let list = if keep { a.all(key) } else { [] }
+    if value is .Some(v) { list.push(v.clone()) }
+    a.vals.insert(key.clone(), list)
+}
+
+// ---------------------------------------------------------------- the command line
+
+priv fn globals() -> Vec<Opt> {
+    [
+        Opt { flags: "--me", key: "me", kind: "one", meta: "ME", help: "act as NAME for this command only (env BUS_ME, config me); default: detected client, e.g. claude, codex-2" },
+        Opt { flags: "--rename", key: "rename", help: "with --me / BUS_ME: bind the name to this agent session from now on" },
+        Opt { flags: "--root", key: "root", kind: "one", meta: "ROOT", help: "repo root (env BUS_ROOT; default: main git checkout)" },
+        Opt { flags: "--state-dir", key: "state_dir", kind: "one", meta: "STATE_DIR", help: "state dir (env BUS_STATE_DIR; default .bus)" },
+        Opt { flags: "--no-autostart", key: "no_autostart", help: "never start the daemon implicitly" },
+        Opt { flags: "--json", key: "json", help: "raw JSON output where supported" },
+        Opt { flags: "-V --version", key: "version", help: "show program's version number and exit" },
+    ]
+}
+
+priv fn self_opt() -> Opt { Opt { flags: "--self", key: "self", help: "include my own messages (skipped by default)" } }
+priv fn force_opt() -> Opt { Opt { flags: "--force", key: "force" } }
+
+priv fn commands() -> Vec<Spec> {
+    [
+        Spec { name: "board", help: "interactive message board (default in a terminal)", pos: [],
+            opts: [Opt { flags: "--all", key: "all", help: "read across known local projects" }] },
+        Spec { name: "serve", help: "run the daemon in the foreground (--rex: in a labeled Rex window)", pos: [],
+            opts: [Opt { flags: "--rex --mux", key: "mux", help: "host the daemon in a Rex window \"bus:<repo>\" with a tail pane" }] },
+        Spec { name: "stop", help: "stop the daemon", pos: [], opts: [] },
+        Spec { name: "ping", help: "daemon status", pos: [], opts: [] },
+        Spec { name: "config", help: "show the resolved configuration", pos: [], opts: [] },
+        Spec { name: "init", help: "create the state dir, git-ignore it, optionally write a config file", pos: [],
+            opts: [Opt { flags: "--config", key: "config", kind: "opt", meta: "{toml,json}", help: "also write .trochia.toml (or .trochia.json)" }] },
+        Spec { name: "send", help: "post a message: trochia send TO [-k KIND] TEXT... ('-' = stdin)", pos: ["to", "body*"],
+            opts: [Opt { flags: "-k --kind", key: "kind", kind: "one", meta: "KIND" }, Opt { flags: "--ref", key: "ref", kind: "one", meta: "REF" }] },
+        Spec { name: "read", help: "unread messages for me; advances my cursor", pos: [],
+            opts: [Opt { flags: "--peek", key: "peek" }, self_opt()] },
+        Spec { name: "wait", help: "block until a message for me arrives (exit 2 on timeout)", pos: [],
+            opts: [Opt { flags: "-t --timeout", key: "timeout", kind: "one", meta: "TIMEOUT" },
+                Opt { flags: "-k --kinds", key: "kinds", kind: "many", meta: "KINDS" }, self_opt()] },
+        Spec { name: "who", help: "list live agents (name, client, session, pid, cwd)", pos: [], opts: [] },
+        Spec { name: "whoami", help: "show the identity the daemon assigns to this shell", pos: [], opts: [] },
+        Spec { name: "hist", help: "history, newest last; filters combine (works with the daemon stopped)", pos: [],
+            opts: [Opt { flags: "-n", key: "n", kind: "one", meta: "N", help: "at most N messages (default 30)" },
+                Opt { flags: "--from", key: "from", kind: "one", meta: "NAME", help: "sender" },
+                Opt { flags: "--to", key: "to", kind: "one", meta: "NAME", help: "recipient (a name or all)" },
+                Opt { flags: "--kind -k", key: "kind", kind: "one", meta: "KIND", help: "message kind (repeatable)" },
+                Opt { flags: "--grep -g", key: "grep", kind: "one", meta: "TEXT", help: "case-insensitive substring of the body" }] },
+        Spec { name: "tail", help: "live stream", pos: [],
+            opts: [Opt { flags: "-n", key: "n", kind: "one", meta: "N" },
+                Opt { flags: "--split", key: "split", help: "open the stream in a Rex pane right of this one" }] },
+        Spec { name: "nudge", help: "opt in/out of one-line wake-up notices typed into my idle agent pane", pos: ["action?"],
+            opts: [Opt { flags: "--for", key: "for", kind: "one", meta: "NAME", help: "(humans) change another agent's setting" }] },
+        Spec { name: "claim", help: "advisory ownership of a path", pos: ["path"], opts: [force_opt()] },
+        Spec { name: "release", help: "release a claimed path", pos: ["path"], opts: [force_opt()] },
+        Spec { name: "claims", help: "list claims", pos: [], opts: [] },
+        Spec { name: "run", help: "shared background command: trochia run [--notify WHO] -- CMD", pos: ["command..."],
+            opts: [Opt { flags: "--label", key: "label", kind: "one", meta: "LABEL" },
+                Opt { flags: "--cwd", key: "cwd", kind: "one", meta: "CWD" },
+                Opt { flags: "--notify", key: "notify", kind: "one", meta: "NOTIFY" },
+                Opt { flags: "--rex --mux", key: "mux", help: "run in a visible Rex block (config run_mode)" },
+                Opt { flags: "--background", key: "background", help: "run hidden even when run_mode = mux" }] },
+        Spec { name: "runs", help: "list runs", pos: [], opts: [] },
+        Spec { name: "kill", help: "SIGTERM a run's process group", pos: ["id"], opts: [] },
+        Spec { name: "log", help: "show a run's output", pos: ["id"], opts: [Opt { flags: "-f", key: "follow" }] },
+        Spec { name: "merge", help: "locked rebase of NAME's branch on main + ff-only merge + announce", pos: ["name", "what*"],
+            opts: [Opt { flags: "--main", key: "main", kind: "one", meta: "MAIN", help: "main branch (default: config main_branch)" },
+                Opt { flags: "--branch", key: "branch", kind: "one", meta: "BRANCH", help: "branch to merge (default: config branch_pattern)" }] },
+    ]
+}
+
+// ---------------------------------------------------------------- help
+
+priv fn opt_names(o: Opt) -> str {
+    let out: Vec<str> = []
+    for f in o.flags.split(" ") {
+        out.push(match o.kind {
+            "" => f.clone(),
+            "opt" => "$f [${o.meta}]",
+            "many" => "$f [${o.meta} ...]",
+            _ => "$f ${o.meta}",
+        })
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn pos_usage(p: str) -> str {
+    if p.ends_with("...") { "-- CMD..." }
+    else if p.ends_with("*") { "[${p[0..p.len() - 1]} ...]" }
+    else if p.ends_with("?") { "[{on,off,status}]" }
+    else { p.clone() }
+}
+
+priv fn help_row(name: str, help: str) -> str {
+    if help.is_empty() { return "  $name" }
+    let row = "  "
+    std.text.push_pad_end(mut row, name, 22, std.text.Char(32))
+    "$row  $help"
+}
+
+priv fn help_options(opts: Vec<Opt>) -> str {
+    let out = help_row("-h, --help", "show this help message and exit")
+    for o in opts { out.push("\n${help_row(opt_names(o), o.help)}") }
+    out
+}
+
+priv fn global_help() -> str {
+    let out = "usage: trochia [-h] [--me ME] [--rename] [--root ROOT] [--state-dir STATE_DIR] [--no-autostart] [--json] [-V] COMMAND ...\n\n"
+    out.push("$DISPLAY: local chat + shared background shell for coding agents.\n\ncommands:")
+    for s in commands() {
+        let name = if s.name == "who" { "who (ls)" } else { s.name.clone() }
+        out.push("\n${help_row(name, s.help)}")
+    }
+    out.push("\n\noptions:\n${help_options(globals())}")
+    out
+}
+
+priv fn command_usage(s: Spec) -> str {
+    let out = "usage: trochia ${s.name} [-h]"
+    for o in s.opts {
+        let first = opt_names(o).split(", ")
+        out.push(" [${first[0]}]")
+    }
+    for p in s.pos { out.push(" ${pos_usage(p)}") }
+    out
+}
+
+priv fn command_help(s: Spec) -> str {
+    let out = command_usage(s)
+    out.push("\n\n${s.help}\n\noptions:\n${help_options(s.opts)}")
+    out
+}
+
+// ---------------------------------------------------------------- parsing
+
+priv fn usage_error(why: str) -> Error { .Failed { why: why.clone() } }
+
+priv fn negative_number(a: str) -> bool {
+    if a.len() < 2 || a.byte(0) != 45 { return false }
+    for i in 1..a.len() {
+        let b = a.byte(i)
+        if (b < 48 || b > 57) && b != 46 { return false }
+    }
+    true
+}
+
+priv fn flag_like(a: str) -> bool { a.len() > 1 && a.starts_with("-") && !negative_number(a) }
+
+priv struct Found {
+    at: u64
+    value: Option<str> = .None
+}
+
+// The option a word names: exact, `--flag=value`, `-kVALUE`, or a unique start of a long flag.
+priv fn find_opt(opts: Vec<Opt>, word: str) -> Option<Found> fails { Error } {
+    let name = word.clone()
+    let value: Option<str> = .None
+    if word.starts_with("--") {
+        if word.contains("=") {
+            let i = word.find("=") ?? 0
+            name = word[0..i].clone()
+            value = .Some(word[i + 1..word.len()].clone())
+        }
+    }
+    let near: Vec<u64> = []
+    let near_names: Vec<str> = []
+    for i in 0..opts.len() {
+        for f in opts[i].flags.split(" ") {
+            if f == name { return .Some(Found { at: i, value: value }) }
+            if name.starts_with("--") && f.starts_with(name) && (near.is_empty() || near[near.len() - 1] != i) {
+                near.push(i)
+                near_names.push(f.clone())
+            }
+        }
+    }
+    if near.len() == 1 { return .Some(Found { at: near[0], value: value }) }
+    if near.len() > 1 { fail usage_error("ambiguous option: $name could match ${std.text.join(near_names, ", ")}") }
+    if word.len() > 2 && !word.starts_with("--") {
+        for i in 0..opts.len() {
+            if opts[i].kind != "" && opts[i].flags.split(" ").contains(word[0..2].clone()) {
+                let from = if word.byte(2) == 61 { 3u64 } else { 2u64 }
+                return .Some(Found { at: i, value: .Some(word[from..word.len()].clone()) })
+            }
+        }
+    }
+    .None
+}
+
+priv fn label_of(o: Opt) -> str { std.text.join(o.flags.split(" "), "/") }
+
+priv fn check_value(o: Opt, cmd: str, v: str) fails { Error } {
+    if o.key == "n" {
+        try { let _ = std.text.parse_i64(v.trim())? } catch { _ => fail usage_error("argument ${label_of(o)}: invalid int value: ${repr_str(v)}") }
+    }
+    if o.key == "timeout" && parse_seconds(v) is .None {
+        fail usage_error("argument ${label_of(o)}: invalid float value: ${repr_str(v)}")
+    }
+    if o.key == "config" && v != "toml" && v != "json" {
+        fail usage_error("argument --config: invalid choice: ${repr_str(v)} (choose from 'toml', 'json')")
+    }
+}
+
+priv fn parse_seconds(v: str) -> Option<f64> {
+    try { std.json.Value.parse(v.trim())?.as_f64() } catch { _ => .None }
+}
+
+// Takes the option at `words[at]` with its values and returns where the next word is.
+priv fn take_opt(o: Opt, found: Option<str>, words: Vec<str>, at: u64, mut a: Args) -> u64 fails { Error } {
+    let next = at + 1
+    if o.kind == "" {
+        if found is .Some(v) { fail usage_error("argument ${label_of(o)}: ignored explicit argument ${repr_str(v)}") }
+        a.put(o.key, .None, false)
+        if o.key == "background" { let _ = a.vals.remove("mux") }
+        if o.key == "mux" { let _ = a.vals.remove("background") }
+        return next
+    }
+    let values: Vec<str> = []
+    if found is .Some(v) {
+        values.push(v.clone())
+    } else {
+        while next < words.len() && !flag_like(words[next]) && (o.kind == "many" || values.is_empty()) {
+            values.push(words[next].clone())
+            next += 1
+        }
+    }
+    if values.is_empty() {
+        if o.kind == "one" { fail usage_error("argument ${label_of(o)}: expected one argument") }
+        if o.kind == "opt" { values.push("toml") }
+    }
+    for v in values { check_value(o, a.cmd, v)? }
+    if o.kind == "many" { a.put(o.key, .None, false) }
+    let keep = o.kind == "many" || (o.key == "kind" && a.cmd == "hist")
+    for v in values { a.put(o.key, .Some(v.clone()), keep) }
+    if values.is_empty() { a.put(o.key, .None, false) }
+    next
+}
+
+priv fn parse_command(spec: Spec, words: Vec<str>, start: u64, mut a: Args) fails { Error } {
+    let at = start
+    let free: Vec<str> = []
+    let unknown: Vec<str> = []
+    let rest_only = false
+    let takes_rest = !spec.pos.is_empty() && spec.pos[0].ends_with("...")
+    while at < words.len() {
+        let word = words[at].clone()
+        if !rest_only {
+            if word == "--" {
+                rest_only = true
+                at += 1
+                if takes_rest { break }
+                continue
+            }
+            if word == "-h" || word == "--help" { fail .Unreachable { why: command_help(spec) } }
+            if flag_like(word) {
+                if find_opt(spec.opts, word)? is .Some(found) {
+                    at = take_opt(spec.opts[found.at], found.value, words, at, mut a)?
+                    continue
+                }
+                if !word.contains(" ") {
+                    unknown.push(word)
+                    at += 1
+                    continue
+                }
+            }
+        }
+        if takes_rest { break }
+        free.push(word)
+        at += 1
+    }
+    if takes_rest {
+        for i in at..words.len() { free.push(words[i].clone()) }
+    }
+    place(spec, free, mut unknown, mut a)?
+}
+
+priv fn place(spec: Spec, free: Vec<str>, mut unknown: Vec<str>, mut a: Args) fails { Error } {
+    let next = 0u64
+    let missing: Vec<str> = []
+    for p in spec.pos {
+        if p.ends_with("...") || p.ends_with("*") {
+            let key = if p.ends_with("...") { p[0..p.len() - 3].clone() } else { p[0..p.len() - 1].clone() }
+            a.put(key, .None, false)
+            while next < free.len() {
+                a.put(key, .Some(free[next].clone()), true)
+                next += 1
+            }
+            continue
+        }
+        let key = if p.ends_with("?") { p[0..p.len() - 1].clone() } else { p.clone() }
+        if next < free.len() {
+            a.put(key, .Some(free[next].clone()), false)
+            next += 1
+        } else if !p.ends_with("?") {
+            missing.push(key)
+        }
+    }
+    if !missing.is_empty() { fail usage_error("the following arguments are required: ${std.text.join(missing, ", ")}") }
+    if a.get("action") is .Some(v) && v != "on" && v != "off" && v != "status" {
+        fail usage_error("argument action: invalid choice: ${repr_str(v)} (choose from 'on', 'off', 'status')")
+    }
+    for i in next..free.len() { unknown.push(free[i].clone()) }
+    if !unknown.is_empty() { fail usage_error("unrecognized arguments: ${std.text.join(unknown, " ")}") }
+}
+
+// Help and the version fail `Unreachable` with the text to print; nothing here touches a socket.
+priv fn parse(words: Vec<str>) -> Args fails { Error } {
+    let a = Args {}
+    let opts = globals()
+    let at = 0u64
+    let unknown: Vec<str> = []
+    while at < words.len() && flag_like(words[at]) && words[at] != "--" {
+        let word = words[at].clone()
+        if word == "-h" || word == "--help" { fail .Unreachable { why: global_help() } }
+        if find_opt(opts, word)? is .Some(found) {
+            if opts[found.at].key == "version" { fail .Unreachable { why: "$DISPLAY $VERSION" } }
+            at = take_opt(opts[found.at], found.value, words, at, mut a)?
+        } else {
+            unknown.push(word)
+            at += 1
+        }
+    }
+    if at < words.len() && words[at] == "--" { at += 1 }
+    if at < words.len() {
+        let name = words[at].clone()
+        a.cmd = if name == "ls" { "who" } else { name.clone() }
+        if a.cmd == "_nudge" {
+            a.put("job", .Some(if at + 1 < words.len() { words[at + 1].clone() } else { "" }), false)
+            return a
+        }
+        let found = false
+        for spec in commands() {
+            if spec.name == a.cmd {
+                try { parse_command(spec, words, at + 1, mut a)? } catch {
+                    Error.Failed { why } => fail usage_error("${command_usage(spec)}\ntrochia ${spec.name}: error: $why"),
+                    e => fail e.clone(),
+                }
+                found = true
+            }
+        }
+        if !found {
+            let names: Vec<str> = []
+            for s in commands() {
+                names.push(repr_str(s.name))
+                if s.name == "who" { names.push("'ls'") }
+            }
+            fail usage_error("argument COMMAND: invalid choice: ${repr_str(name)} (choose from ${std.text.join(names, ", ")})")
+        }
+    }
+    if !unknown.is_empty() { fail usage_error("unrecognized arguments: ${std.text.join(unknown, " ")}") }
+    a
+}
+
+// ---------------------------------------------------------------- output
+
+// `encode_pretty` with one space per level. Strings hold no raw newlines, so only indents change.
+priv fn one_space(pretty: str) -> str {
+    let out: Vec<str> = []
+    for line in pretty.split("\n") {
+        let n = 0u64
+        while n < line.len() && line.byte(n) == 32 { n += 1 }
+        out.push("${line[0..n / 2]}${line[n..line.len()]}")
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn say_json(raw: str) needs { Sys } fails { Error } {
+    try { say(one_space(std.json.encode_pretty(std.json.Value.parse(raw)?))) } catch {
+        _ => fail .Failed { why: "bad reply from daemon: $raw" },
+    }
+}
+
+priv fn say_all(msgs: Option<Vec<Message>>) needs { Sys } {
+    if msgs is .Some(list) { for m in list { say(fmt(m)) } }
+}
+
+priv fn accepted(r: Reply) fails { Error } {
+    if !r.ok { fail .Failed { why: if r.error is .Some(e) { e.clone() } else { "rejected" } } }
+}
+
+priv fn say_outcome(r: Reply) -> u8 needs { Sys } {
+    if r.ok { say("ok"); return 0 }
+    say("ERROR: ${r.error ?? ""}")
+    1
+}
+
+priv fn or_dash(v: Option<str>) -> str { if v is .Some(s) && !s.is_empty() { s.clone() } else { "-" } }
+
+priv fn num_or_dash(v: Option<i64>) -> str { if v is .Some(n) && n != 0 { "$n" } else { "-" } }
+
+priv fn py_bool(v: bool) -> str { if v { "True" } else { "False" } }
+
+priv fn clock_part(v: Option<str>) -> str {
+    let s = v ?? ""
+    if s.len() > 11 { s[11..s.len()].clone() } else { "" }
+}
+
+// ---------------------------------------------------------------- commands
+
+priv fn cmd_send(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    let kind = a.get("kind") ?? "chat"
+    if !c.cfg.kinds.is_empty() && !c.cfg.kinds.contains(kind) {
+        fail .Failed { why: "unknown kind ${repr_str(kind)} (allowed: ${std.text.join(c.cfg.kinds, " ")}; set `kinds` in config to change)" }
+    }
+    let body = std.text.join(a.all("body"), " ")
+    if body == "" || body == "-" { body = read_stdin()? }
+    let sent = send(c, a.text("to"), kind, body, a.get("ref"), a.has("json"))?
+    if a.has("json") && sent is .Some(raw) { say_json(raw)? }
+    0
+}
+
+priv fn read_stdin() -> str needs { Sys } fails { Error } {
+    let text = try { std.text.from_utf8_lossy(std.sys.Stdio.read_all_bytes(16u64 * 1024 * 1024)?.view_of()) } catch {
+        e => fail io(e),
+    }
+    while text.ends_with("\n") { text = text[0..text.len() - 1].clone() }
+    text
+}
+
+priv fn include_self(c: Ctx, a: Args) -> bool { a.has("self") || c.cfg.include_self }
+
+priv fn timeout_of(a: Args) -> f64 {
+    if a.get("timeout") is .Some(v) { parse_seconds(v) ?? 300.0 } else { 300.0 }
+}
+
+priv fn cmd_read(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    let request = Request { op: a.cmd.clone(), include_self: .Some(include_self(c, a)) }
+    if a.cmd == "read" {
+        request.peek = .Some(a.has("peek"))
+    } else {
+        request.timeout = .Some(timeout_of(a))
+        if a.has("kinds") { request.kinds = .Some(a.all("kinds")) }
+    }
+    let raw = call_raw(c, request, 0)?
+    if a.has("json") { say_json(raw)?; return 0 }
+    let r = parse_reply(raw)?
+    accepted(r)?
+    say_all(r.msgs)
+    if r.timeout is .Some(t) && t {
+        say("(timeout, no messages)")
+        return 2
+    }
+    0
+}
+
+priv fn hist_query(a: Args) -> Query {
+    let n = try { std.text.parse_i64((a.get("n") ?? "30").trim())? } catch { _ => 30 }
+    Query { n: n, sender: a.get("from"), to: a.get("to"), kinds: a.all("kind"), grep: a.text("grep") }
+}
+
+priv fn cmd_hist(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    let q = hist_query(a)
+    let request = Request { op: "hist", n: .Some(q.n), sender: q.sender.clone(), to: q.to.clone(), grep: a.get("grep") }
+    if a.has("kind") { request.kinds = .Some(a.all("kind")) }
+    let raw = call_raw(c, request, 5000)?
+    if a.has("json") { say_json(raw)?; return 0 }
+    let r = parse_reply(raw)?
+    accepted(r)?
+    say_all(r.msgs)
+    0
+}
+
+priv fn cmd_whoami(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    let raw = call_raw(c, Request { op: "whoami" }, 10000)?
+    let r = parse_reply(raw)?
+    if a.has("json") || !r.ok {
+        say_json(raw)?
+        return if r.ok { 0 } else { 1 }
+    }
+    let .Some(m) = r.me else { fail .Failed { why: "bad reply from daemon: $raw" } }
+    let alias = m.session_name ?? ""
+    let named = if !alias.is_empty() && alias != m.name { " (session name $alias)" } else { "" }
+    let client = if m.client is .Some(s) && !s.is_empty() { s.clone() } else { "human" }
+    let flag = if m.flag is .Some(f) && !f.is_empty() { " flag=$f" } else { "" }
+    say("${m.name}$named client=$client session=${or_dash(m.sid)} agent_pid=${num_or_dash(m.agent_pid)} verified=${py_bool(m.verified)}$flag")
+    0
+}
+
+priv fn who_row(e: Session) -> Vec<str> {
+    let sid = or_dash(e.sid)
+    [e.name.clone(), or_dash(e.client), sid[0..sid.floor_char_boundary(8)].clone(), num_or_dash(e.agent_pid),
+        short(e.pane_id), or_dash(e.state), if e.nudge_on { "on" } else { "-" }, clock_part(e.first_seen), clock_part(e.last_seen), or_dash(e.cwd)]
+}
+
+priv fn say_table(rows: Vec<Vec<str>>) needs { Sys } {
+    let widths: Vec<u64> = []
+    for i in 0..rows[0].len() - 1 {
+        let width = 0u64
+        for row in rows { width = std.num.max(width, std.text.char_count(row[i])) }
+        widths.push(width)
+    }
+    for row in rows {
+        let line = ""
+        for i in 0..widths.len() {
+            std.text.push_pad_end(mut line, row[i], widths[i], std.text.Char(32))
+            line.push("  ")
+        }
+        line.push(row[widths.len()])
+        say(line)
+    }
+}
+
+priv fn cmd_who(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    let raw = call_raw(c, Request { op: "who" }, 10000)?
+    if a.has("json") { say_json(raw)?; return 0 }
+    let r = parse_reply(raw)?
+    accepted(r)?
+    let rows: Vec<Vec<str>> = [["NAME", "CLIENT", "SESSION", "PID", "PANE", "STATE", "NUDGE", "FIRST", "LAST", "CWD"]]
+    if r.sessions is .Some(list) { for e in list { rows.push(who_row(e)) } }
+    say_table(rows)
+    0
+}
+
+priv fn cmd_nudge(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    let raw = call_raw(c, Request { op: "nudge", action: .Some(a.get("action") ?? "status"), target: a.get("for") }, 10000)?
+    let r = parse_reply(raw)?
+    if a.has("json") || !r.ok {
+        say_json(raw)?
+        return if r.ok { 0 } else { 1 }
+    }
+    let on = if r.effective is .Some(v) && v { "on" } else { "off" }
+    say("${r.name ?? ""}: nudge $on (mode=${r.mode ?? ""}, opted in=${py_bool(r.optin ?? false)}) pane=${short(r.pane)} state=${or_dash(r.state)} pending=${r.pending ?? 0}")
+    0
+}
+
+priv fn cmd_claim(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    say_outcome(call(c, Request { op: a.cmd.clone(), path: a.get("path"), force: .Some(a.has("force")) }, 5000)?)
+}
+
+priv fn cmd_claims(c: Ctx) -> u8 needs { Sys } fails { Error } {
+    let r = call(c, Request { op: "claims" }, 5000)?
+    accepted(r)?
+    if r.claims is .Some(claims) { for (path, owner) in claims.entries() { say("$owner\t$path") } }
+    0
+}
+
+priv fn cmd_run(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    let cmd = std.text.join(a.all("command"), " ")
+    if cmd.trim().is_empty() { fail .Failed { why: "usage: trochia run [--label L] [--notify WHO] -- CMD" } }
+    let dir = a.text("cwd")
+    let at = if dir.is_empty() { cwd() } else if dir.starts_with("/") { std.path.normalize(dir) } else { std.path.normalize(join(cwd(), dir)) }
+    let use_mux = if a.has("mux") { true } else if a.has("background") { false } else { c.cfg.run_mode == "mux" }
+    let raw = call_raw(c, Request { op: "run", cmd: .Some(cmd), cwd: .Some(at), label: a.get("label"), notify: a.get("notify"), use_mux: .Some(use_mux) }, 20000)?
+    if a.has("json") { say_json(raw)?; return 0 }
+    let r = parse_reply(raw)?
+    accepted(r)?
+    let .Some(job) = r.run else { fail .Failed { why: "bad reply from daemon: $raw" } }
+    let block = if job.block is .Some(b) && !b.is_empty() { " rex_block=$b" } else { "" }
+    say("${job.id} pid=${job.pid ?? 0} log=${job.log ?? ""}$block")
+    0
+}
+
+priv fn field(x: std.json.Value, key: str) -> str { if x.get_view(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+
+priv fn run_line(x: std.json.Value) -> str {
+    let code: Option<i64> = if x.get_view("code") is .Some(v) { v.as_i64() } else { .None }
+    let state = match code {
+        .Some(n) => "exit=$n",
+        .None => if field(x, "end").is_empty() { "running" } else { "lost" },
+    }
+    let who = field(x, "who")
+    let label = field(x, "label")
+    "${field(x, "id")}\t${if who.is_empty() { "None" } else { who }}\t$state\t${if label.is_empty() { field(x, "cmd") } else { label }}"
+}
+
+priv fn cmd_runs(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    let raw = call_raw(c, Request { op: "runs" }, 5000)?
+    if a.has("json") { say_json(raw)?; return 0 }
+    let r = parse_reply(raw)?
+    accepted(r)?
+    if r.runs is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(x) { say(run_line(x)) } }
+    }
+    0
+}
+
+priv fn cmd_log(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    let path = join(c.runs, "${a.text("id")}.log")
+    if !exists(path) { fail .Failed { why: "no log $path" } }
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let chunk = std.bytes.Bytes.new()
+        loop {
+            chunk.truncate(0)
+            if std.sys.Fs.read_some(fd, mut chunk)? > 0 {
+                std.sys.Stdio.write_out(chunk.view_of())?
+            } else if a.has("follow") {
+                sleep_ms(200)
+            } else {
+                break
+            }
+        }
+    } catch {
+        e => if !(e.kind is .BrokenPipe) { fail io(e) },
+    }
+    0
+}
+
+priv fn cmd_tail(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    let n = try { std.text.parse_i64((a.get("n") ?? "20").trim())? } catch { _ => 20 }
+    if a.has("split") {
+        say("tail in rex block ${split_tail(c, n)?}")
+    } else {
+        stream(c, n)?
+    }
+    0
+}
+
+priv fn cmd_stop(c: Ctx) -> u8 needs { Sys } fails { Error } {
+    if !sock_alive(c) {
+        say("trochia not running")
+        return 0
+    }
+    say(call_raw(c, Request { op: "stop" }, 5000)?)
+    0
+}
+
+priv fn cmd_board(c: Ctx, a: Args, flags: Flags) -> u8 needs { Sys } fails { Error } {
+    if a.cmd.is_empty() && !std.sys.Stdio.is_tty(0) {
+        say(global_help())
+        return 0
+    }
+    let explicit = !a.text("root").is_empty() || !a.text("state_dir").is_empty() || env("BUS_ROOT") is .Some
+        || env("BUS_STATE_DIR") is .Some || c.cfg.root != (git_main_root(cwd()) ?? cwd()) || c.cfg.state_dir != ".bus"
+    trochia.board.launch(c, flags, explicit, a.has("all"))?
+}
+
+priv fn daemon_command(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
+    match a.cmd {
+        "stop" => cmd_stop(c)?,
+        "ping" => { say(call_raw(c, Request { op: "ping" }, 3000)?); 0 }
+        "send" => cmd_send(c, a)?,
+        "read" => cmd_read(c, a)?,
+        "wait" => cmd_read(c, a)?,
+        "hist" => cmd_hist(c, a)?,
+        "whoami" => cmd_whoami(c, a)?,
+        "who" => cmd_who(c, a)?,
+        "nudge" => cmd_nudge(c, a)?,
+        "tail" => cmd_tail(c, a)?,
+        "claim" => cmd_claim(c, a)?,
+        "release" => cmd_claim(c, a)?,
+        "claims" => cmd_claims(c)?,
+        "run" => cmd_run(c, a)?,
+        "runs" => cmd_runs(c, a)?,
+        _ => { say_outcome(call(c, Request { op: "kill", id: a.get("id") }, 5000)?) }
+    }
+}
+
+// The socket is unreachable (daemon down, autostart off, or sandboxed): read the files.
+priv fn offline(c: Ctx, a: Args, why: str) -> u8 needs { Sys } fails { Error } {
+    if a.cmd == "read" || a.cmd == "wait" {
+        let until = mono_ms() + if a.cmd == "wait" { (timeout_of(a) * 1000.0).to_i64() } else { 0 }
+        let found: Vec<Message> = []
+        loop {
+            found = file_read(c, my_name(c), a.has("peek"), include_self(c, a))?
+            if !found.is_empty() || mono_ms() >= until { break }
+            sleep_ms(1000)
+        }
+        for m in found { say(fmt(m)) }
+        if found.is_empty() && a.cmd == "wait" {
+            say("(timeout, no messages)")
+            return 2
+        }
+        return 0
+    }
+    if a.cmd == "hist" {
+        let found = offline_hist(c, hist_query(a))?
+        if a.has("json") {
+            say(one_space(std.json.encode_pretty(Reply { ok: true, msgs: .Some(move found), offline: .Some(true) })))
+        } else {
+            for m in found { say(fmt(m)) }
+        }
+        return 0
+    }
+    warn("trochia: daemon unreachable ($why); start it with `trochia serve`")
+    3
+}
+
+priv fn dispatch(c: Ctx, a: Args, flags: Flags) -> u8 needs { Sys } fails { Error } {
+    match a.cmd {
+        "" => cmd_board(c, a, flags)?,
+        "board" => cmd_board(c, a, flags)?,
+        "_nudge" => { say(nudge_once(c, a.text("job"))); 0 }
+        "serve" => if a.has("mux") { if serve_mux(c, false)? { 0 } else { 1 } } else { serve(c)? },
+        "init" => { init(c, a.text("config"))?; 0 }
+        "config" => { say(config_json(c)); 0 }
+        "merge" => {
+            merge(c, MergeArgs { name: a.text("name"), what: std.text.join(a.all("what"), " "), main: a.get("main"), branch: a.get("branch") })?
+            0
+        }
+        "log" => cmd_log(c, a)?,
+        _ => {
+            let code = 0u8
+            try { code = daemon_command(c, a)? } catch {
+                Error.Unreachable { why } => code = offline(c, a, why)?,
+                e => fail e.clone(),
+            }
+            code
+        }
+    }
+}
+
+priv fn flags_of(a: Args) -> Flags {
+    Flags { me: a.get("me"), root: a.get("root"), state_dir: a.get("state_dir"),
+        autostart: if a.has("no_autostart") { .Some(false) } else { .None }, rename: a.has("rename") }
+}
+
+priv fn run_parsed(a: Args) -> u8 needs { Sys } fails { Error } {
+    let c = resolve(flags_of(a))?
+    dispatch(c, a, flags_of(a))?
+}
+
+/// Parses `args` (without the program name), runs the command and returns the exit code.
+pub fn cli(args: Vec<str>) -> u8 needs { Sys } {
+    let parsed: Result<Args, Error> = try parse(args)
+    let a = match move parsed {
+        .Ok(a) => a,
+        .Err(.Unreachable { why }) => {
+            say(why)
+            return 0
+        }
+        .Err(.Failed { why }) => {
+            warn(if why.starts_with("usage:") { why.clone() } else { "trochia: error: $why" })
+            return 2
+        }
+    }
+    let done: Result<u8, Error> = try run_parsed(a)
+    match done {
+        .Ok(code) => code,
+        .Err(e) => {
+            warn("trochia: ${e.text()}")
+            1
+        }
+    }
+}

@@ -1,0 +1,333 @@
+namespace trochia.board
+
+const ESCAPE_DELAY_MS: i64 = 50
+const PASTE_START: str = "\x1b[200~"
+const PASTE_END: str = "\x1b[201~"
+const RESTORE: str = "\x1b[0m\x1b[?1002l\x1b[?1006l\x1b[?7h\x1b[?2004l\x1b[?25h\x1b[?1049l"
+
+/// One decoded input: a key name with `text`, or a mouse event with `x` and `y`.
+pub struct Input {
+    pub key: str
+    pub text: str = ""
+    pub x: u64 = 0
+    pub y: u64 = 0
+}
+
+/// Bytes read from the terminal and not decoded yet. Pure, so it can be tested without a terminal.
+pub struct Keys {
+    priv buf: Vec<u8> = []
+    priv paste: Vec<u8> = []
+    priv pasting: bool = false
+    /// When a lone or unfinished escape was first seen, or -1.
+    priv escape_since: i64 = -1
+}
+pub fn Keys.new() -> Keys { Keys {} }
+pub fn Keys.push(mut k: Keys, bytes: [u8]) {
+    for i in 0..bytes.len { k.buf.push(bytes[i]) }
+}
+
+priv fn keys_drop(mut k: Keys, n: u64) {
+    let rest: Vec<u8> = []
+    for i in n..k.buf.len() { rest.push(k.buf[i]) }
+    k.buf = move rest
+    k.escape_since = -1
+}
+
+priv fn keys_match(k: Keys, at: u64, seq: str) -> bool {
+    if k.buf.len() < at + seq.len() { return false }
+    for i in 0..seq.len() { if k.buf[at + i] != seq.byte(i) { return false } }
+    true
+}
+
+priv fn key_input(key: str) -> Option<Input> { .Some(Input { key: key.clone() }) }
+priv fn text_input(text: str) -> Option<Input> { .Some(Input { key: "text", text: text.clone() }) }
+
+/// The next complete input, or `None` when more bytes (or the 50 ms escape delay) are needed.
+pub fn Keys.next(mut k: Keys, now_ms: i64) -> Option<Input> {
+    while true {
+        if k.pasting { return keys_paste(mut k) }
+        if k.buf.is_empty() {
+            k.escape_since = -1
+            return .None
+        }
+        if k.buf[0] != 27 { return keys_plain(mut k) }
+        if keys_match(k, 0, PASTE_START) {
+            keys_drop(mut k, PASTE_START.len())
+            k.pasting = true
+            continue
+        }
+        let (seq_len, name) = keys_sequence(k)
+        if seq_len > 0 {
+            keys_drop(mut k, seq_len)
+            return key_input(name)
+        }
+        let (mouse_len, event) = keys_mouse(k)
+        let used = if mouse_len > 0 { mouse_len } else { keys_unknown(k) }
+        if used > 0 {
+            keys_drop(mut k, used)
+            if event is .Some(e) { return .Some(Input { key: e.key.clone(), x: e.x, y: e.y }) }
+            continue
+        }
+        if k.escape_since < 0 { k.escape_since = now_ms }
+        if keys_partial(k) && now_ms - k.escape_since < ESCAPE_DELAY_MS { return .None }
+        keys_drop(mut k, 1)
+        return key_input("esc")
+    }
+    .None
+}
+
+priv fn keys_paste(mut k: Keys) -> Option<Input> {
+    let at: u64 = 0
+    while at + PASTE_END.len() <= k.buf.len() && !keys_match(k, at, PASTE_END) { at += 1 }
+    if at + PASTE_END.len() > k.buf.len() {
+        // Keep enough bytes to recognize a fragmented end marker.
+        let keep = std.num.min(k.buf.len(), PASTE_END.len() - 1)
+        let n = k.buf.len() - keep
+        for i in 0..n { k.paste.push(k.buf[i]) }
+        if n > 0 { keys_drop(mut k, n) }
+        return .None
+    }
+    for i in 0..at { k.paste.push(k.buf[i]) }
+    keys_drop(mut k, at + PASTE_END.len())
+    let value = std.text.from_utf8_lossy(k.paste.view_of())
+    k.paste = []
+    k.pasting = false
+    text_input(value)
+}
+
+priv fn keys_sequence(k: Keys) -> (u64, str) {
+    let table = [
+        ("\x1b[A", "up"), ("\x1b[B", "down"), ("\x1b[C", "right"), ("\x1b[D", "left"),
+        ("\x1b[H", "home"), ("\x1b[F", "end"), ("\x1bOH", "home"), ("\x1bOF", "end"),
+        ("\x1b[1~", "home"), ("\x1b[4~", "end"), ("\x1b[7~", "home"), ("\x1b[8~", "end"),
+        ("\x1b[Z", "backtab"), ("\x1b[5~", "pgup"), ("\x1b[6~", "pgdn"),
+    ]
+    for entry in table { if keys_match(k, 0, entry.0) { return (entry.0.len(), entry.1.clone()) } }
+    (0, "")
+}
+
+/// Reads 1 to `max` digits at `at`; answers the value and the position after them (0 when none).
+priv fn keys_number(k: Keys, at: u64, max: u64) -> (u64, u64) {
+    let value: u64 = 0
+    let i = at
+    while i < k.buf.len() && i < at + max && k.buf[i] >= 48 && k.buf[i] <= 57 {
+        value = value * 10 + (k.buf[i] - 48).to_u64()
+        i += 1
+    }
+    (value, if i == at { 0 } else { i })
+}
+
+/// An SGR mouse report: its length (0 when it is not one) and the event it stands for.
+priv fn keys_mouse(k: Keys) -> (u64, Option<Input>) {
+    if !keys_match(k, 0, "\x1b[<") { return (0, .None) }
+    let (code, a) = keys_number(k, 3, 4)
+    if a == 0 || !keys_match(k, a, ";") { return (0, .None) }
+    let (x, b) = keys_number(k, a + 1, 5)
+    if b == 0 || !keys_match(k, b, ";") { return (0, .None) }
+    let (y, c) = keys_number(k, b + 1, 5)
+    if c == 0 || c >= k.buf.len() || (k.buf[c] != 77 && k.buf[c] != 109) { return (0, .None) }
+    let kind = if code & 64 != 0 {
+        if code & 3 == 0 { "wheelup" } else if code & 3 == 1 { "wheeldown" } else { "" }
+    } else if k.buf[c] == 109 {
+        "release"
+    } else if code & 3 != 0 {
+        ""
+    } else if code & 32 != 0 {
+        "drag"
+    } else {
+        "click"
+    }
+    if kind.is_empty() { return (c + 1, .None) }
+    (c + 1, .Some(Input { key: kind.clone(), x: if x > 0 { x - 1 } else { 0 }, y: if y > 0 { y - 1 } else { 0 } }))
+}
+
+/// The position after the parameter and intermediate bytes of a CSI sequence.
+priv fn keys_csi_body(k: Keys) -> u64 {
+    let i: u64 = 2
+    while i < k.buf.len() && k.buf[i] >= 0x30 && k.buf[i] <= 0x3f { i += 1 }
+    while i < k.buf.len() && k.buf[i] >= 0x20 && k.buf[i] <= 0x2f { i += 1 }
+    i
+}
+
+// Unhandled control sequences are dropped so their bytes never act as keys.
+priv fn keys_unknown(k: Keys) -> u64 {
+    if k.buf.len() < 3 { return 0 }
+    let end = if k.buf[1] == 91 { keys_csi_body(k) } else if k.buf[1] == 79 { 2 } else { return 0 }
+    if end < k.buf.len() && k.buf[end] >= 0x40 && k.buf[end] <= 0x7e { end + 1 } else { 0 }
+}
+
+priv fn keys_partial(k: Keys) -> bool {
+    if k.buf.len() == 1 { return true }
+    if k.buf[1] == 79 { return k.buf.len() == 2 }
+    k.buf[1] == 91 && keys_csi_body(k) == k.buf.len()
+}
+
+priv fn keys_plain(mut k: Keys) -> Option<Input> {
+    k.escape_since = -1
+    let first = k.buf[0]
+    let control = if first == 3 { "ctrl+c" } else if first == 11 { "ctrl+k" } else if first == 19 { "ctrl+s" }
+        else if first == 9 { "tab" } else if first == 10 || first == 13 { "enter" }
+        else if first == 127 || first == 8 { "backspace" } else { "" }
+    if !control.is_empty() {
+        keys_drop(mut k, 1)
+        return key_input(control)
+    }
+    let length: u64 = if first >= 194 && first <= 223 { 2 } else if first >= 224 && first <= 239 { 3 }
+        else if first >= 240 && first <= 244 { 4 } else { 1 }
+    if k.buf.len() < length { return .None }
+    let char = try { std.text.from_utf8(k.buf.view_of()[0..length].to_vec())? } catch {
+        _ => {
+            length = 1
+            "\u{fffd}"
+        }
+    }
+    keys_drop(mut k, length)
+    text_input(char)
+}
+
+/// The raw-mode terminal. `Term.close` puts everything back.
+pub struct Term {
+    priv fd: i32
+    priv saved: std.sys.TtyMode
+    priv poller: std.sys.Poller
+    priv signals: Vec<std.sys.SignalWatcher>
+    priv keys: Keys
+    priv mouse_on: bool = false
+}
+
+pub fn Term.open() -> Term needs { trochia.Sys } fails { trochia.Error } {
+    let t = term_raw()?
+    match (try term_watch(mut t)) {
+        .Ok(_) => (),
+        .Err(e) => {
+            Term.close(move t)
+            fail e
+        }
+    }
+    term_write(t, "\x1b[?1049h\x1b[?25l\x1b[?2004h")
+    t
+}
+
+priv fn term_raw() -> Term needs { trochia.Sys } fails { trochia.Error } {
+    try {
+        let poller = std.sys.Poll.open()?
+        let tty = std.sys.Fs.open("/dev/tty", .ReadWrite)?
+        match (try std.sys.Tty.raw_mode(tty)) {
+            .Ok(saved) => Term { fd: std.os.into_raw(move tty), saved: saved, poller: poller, signals: Vec.new_linear(), keys: Keys.new() },
+            .Err(e) => {
+                std.sys.Fs.close_quiet(move tty)
+                fail e
+            }
+        }
+    } catch { e => fail trochia.io(e) }
+}
+
+/// Registers the signals and the terminal with the queue.
+priv fn term_watch(mut t: Term) needs { trochia.Sys } fails { trochia.Error } {
+    try {
+        let watcher = std.sys.Signals.open([.Term, .Hup, .Int])?
+        t.signals.push_linear(move watcher)
+        if std.sys.Signals.poll_fd(t.signals[0]) is .Some(fd) {
+            std.sys.Poll.register_fd(mut t.poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        }
+        let interest = std.sys.Interest.of(.Readable)
+        // macOS cannot queue /dev/tty itself; stdin is the same terminal.
+        match (try std.sys.Poll.register(mut t.poller, t.fd, std.sys.Token { raw: 0 }, interest)) {
+            .Ok(_) => (),
+            .Err(_) => std.sys.Poll.register(mut t.poller, 0, std.sys.Token { raw: 0 }, interest)?,
+        }
+    } catch { e => fail trochia.io(e) }
+}
+
+priv fn term_write(t: Term, value: str) needs { trochia.Sys } {
+    let data = std.bytes.of_str(value)
+    let bytes = data.view_of()
+    let at: u64 = 0
+    while at < bytes.len {
+        let n = try { std.os.Libc.write(t.fd, bytes[at..bytes.len])? } catch {
+            std.os.Errno { code } => {
+                if code != std.os.EINTR { return }
+                0
+            }
+        }
+        at += n.to_u64()
+    }
+}
+
+pub fn Term.close(move t: Term) needs { trochia.Sys } {
+    term_write(t, RESTORE)
+    let Term { fd, saved, poller, signals, .. } = move t
+    let tty = std.os.from_raw(fd)
+    std.sys.Tty.restore(tty, saved) ?? ()
+    std.sys.Fs.close_quiet(move tty)
+    std.sys.Poll.close(mut poller) ?? ()
+    Vec.drain_with(move signals) { move w => std.sys.Signals.close(move w) ?? () }
+}
+
+/// Columns and rows.
+pub fn Term.size(t: Term) -> (u64, u64) needs { trochia.Sys } {
+    let tty = std.os.from_raw(t.fd)
+    let size: (u64, u64) = try {
+        let w = std.sys.Tty.winsize(tty)?
+        (w.cols.to_u64(), w.rows.to_u64())
+    } catch { _ => (80, 24) }
+    let _ = std.os.into_raw(move tty)
+    size
+}
+
+pub fn Term.draw(mut t: Term, frame: str) needs { trochia.Sys } {
+    // Autowrap is off so an exact-width row cannot scroll; synchronized output stops flicker.
+    let body = frame.replace("\n", "\x1b[K\r\n")
+    term_write(t, "\x1b[?2026h\x1b[?7l\x1b[H${body}\x1b[K\x1b[J\x1b[?7h\x1b[?2026l")
+}
+
+/// Reports clicks, drags and the wheel. Off leaves selection to the terminal.
+pub fn Term.mouse(mut t: Term, on: bool) needs { trochia.Sys } {
+    if on == t.mouse_on { return }
+    t.mouse_on = on
+    term_write(t, if on { "\x1b[?1002h\x1b[?1006h" } else { "\x1b[?1002l\x1b[?1006l" })
+}
+
+pub fn Term.bell(mut t: Term) needs { trochia.Sys } { term_write(t, "\x07") }
+
+/// Copies through pbcopy when local, else asks the terminal with OSC 52.
+pub fn Term.clipboard(mut t: Term, text: str) needs { trochia.Sys } {
+    if trochia.which("pbcopy") is .Some(tool) && trochia.env("SSH_CONNECTION") is .None {
+        if trochia.feed([tool.clone()], "", text, 2000).code == 0 { return }
+    }
+    let data = std.enc.base64_str(std.bytes.of_str(text).view_of(), .Standard)
+    term_write(t, "\x1b]52;c;${data}\x07")
+}
+
+priv fn term_signalled(t: Term) -> bool needs { trochia.Sys } {
+    if t.signals.is_empty() { return false }
+    try { std.sys.Signals.try_recv(t.signals[0])? is .Some(_) } catch { _ => false }
+}
+
+/// The next input, waiting at most `ms`. A quit signal answers key "ctrl+c".
+pub fn Term.read(mut t: Term, ms: i64) -> Option<Input> needs { trochia.Sys } {
+    let deadline = trochia.mono_ms() + std.num.max(ms, 0)
+    let events: Vec<std.sys.PollEvent> = []
+    let chunk = [0u8; 4096]
+    while true {
+        if term_signalled(t) { return key_input("ctrl+c") }
+        let now = trochia.mono_ms()
+        if Keys.next(mut t.keys, now) is .Some(input) { return .Some(input.clone()) }
+        let remaining = deadline - now
+        if remaining <= 0 { return .None }
+        if t.keys.escape_since >= 0 {
+            remaining = std.num.min(remaining, std.num.max(ESCAPE_DELAY_MS - (now - t.keys.escape_since), 0))
+        }
+        try { std.sys.Poll.wait(mut t.poller, mut events, .Some(remaining.to_u64() * 1000000))? } catch { _ => return .None }
+        for e in events {
+            if e.token.raw != 0 { continue }
+            let n = try { std.os.Libc.read(t.fd, mut chunk)? } catch {
+                std.os.Errno { code } => if code == std.os.EINTR { -1 } else { 0 }
+            }
+            // The terminal is gone: leave by the normal path.
+            if n == 0 { return key_input("ctrl+c") }
+            if n > 0 { Keys.push(mut t.keys, chunk[0..n.to_u64()]) }
+        }
+    }
+    .None
+}

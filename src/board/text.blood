@@ -1,3 +1,5 @@
+namespace trochia.board
+
 // Terminal cell helpers. Width uses a conservative Unicode scalar policy.
 priv fn scalar_width(c: u32) -> u64 {
     if c < 32 || (c >= 127 && c < 160) { return 0 }
@@ -6,13 +8,25 @@ priv fn scalar_width(c: u32) -> u64 {
     1
 }
 
-pub fn board.cells(s: str) -> u64 {
+pub fn cells(s: str) -> u64 {
     let n: u64 = 0
     for c in s.chars() { n += scalar_width(c) }
     n
 }
 
-pub fn board.clean(s: str) -> str {
+// Cells of a styled row, ignoring color sequences.
+pub fn vis(s: str) -> u64 {
+    let n: u64 = 0
+    let escaped = false
+    for c in s.chars() {
+        if c == 27 { escaped = true }
+        else if escaped { if c == 109 { escaped = false } }
+        else { n += scalar_width(c) }
+    }
+    n
+}
+
+pub fn clean(s: str) -> str {
     let out: str = ""
     let at: u64 = 0
     for c in s.chars() {
@@ -23,9 +37,9 @@ pub fn board.clean(s: str) -> str {
     out
 }
 
-pub fn board.clip(s: str, width: u64) -> str {
-    let safe = board.clean(s)
-    if board.cells(safe) <= width { return safe }
+pub fn clip(s: str, width: u64) -> str {
+    let safe = clean(s)
+    if cells(safe) <= width { return safe }
     if width == 0 { return "" }
     let out: str = ""
     let at: u64 = 0
@@ -42,7 +56,7 @@ pub fn board.clip(s: str, width: u64) -> str {
     out
 }
 
-pub fn board.wrap(s: str, width: u64) -> Vec<str> {
+pub fn wrap(s: str, width: u64) -> Vec<str> {
     let lines: Vec<str> = []
     if width == 0 { return lines }
     let safe: str = ""

@@ -1,5 +1,5 @@
 #!/bin/sh
-# trochia (trochiá) installer. Local only: installs the `trochia` CLI for the current user, a `bus`
+# trochia (trochiá) installer. Local only: builds and installs the `trochia` binary (needs Blood), a `bus`
 # alias when no other `bus` is on PATH, and optionally the agent skill/command files.
 #
 #   curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh | sh
@@ -8,7 +8,6 @@
 #
 # Options (or env):
 #   --uninstall          remove what this script installed
-#   --no-uv              do not use `uv tool install` even if uv is present (TROCHIA_NO_UV=1)
 #   --ref REF            git ref to install (TROCHIA_REF, default main)
 #   --prefix DIR         install prefix (TROCHIA_PREFIX, default ~/.local) -> DIR/bin/trochia
 #   --no-alias           do not install the `bus` alias
@@ -24,13 +23,12 @@ REPO="umgbhalla/trochia"
 REF="${TROCHIA_REF:-main}"
 PREFIX="${TROCHIA_PREFIX:-$HOME/.local}"
 SRC="${TROCHIA_SRC:-}"
-NO_UV="${TROCHIA_NO_UV:-}"
 UNINSTALL="" CODEX="" OPENCODE="" PI="" NO_CLI="" NO_ALIAS="" FORCE_ALIAS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --uninstall) UNINSTALL=1 ;;
-    --no-uv) NO_UV=1 ;;
+    --no-uv) ;;  # accepted for old command lines
     --ref) REF="$2"; shift ;;
     --prefix) PREFIX="$2"; shift ;;
     --from) SRC="$2"; shift ;;
@@ -40,7 +38,7 @@ while [ $# -gt 0 ]; do
     --no-cli) NO_CLI=1 ;;
     --no-alias) NO_ALIAS=1 ;;
     --force-alias) FORCE_ALIAS=1 ;;
-    -h|--help) sed -n '2,23p' "$0" 2>/dev/null || true; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0" 2>/dev/null || true; exit 0 ;;
     *) echo "install.sh: unknown option $1" >&2; exit 1 ;;
   esac
   shift
@@ -53,13 +51,10 @@ PI_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 AGENTS_SKILLS="$HOME/.agents/skills"
 say() { printf 'trochia: %s\n' "$*"; }
 
-realpath_() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null || echo "$1"; }
-
-# is $1 a trochia executable (our alias, our launcher, or a uv/pipx entry point of trochia)?
+# is $1 a trochia executable (our binary, our alias, or an older Python entry point)?
 is_ours() {
-  [ -e "$1" ] || return 1
-  case "$(realpath_ "$1")" in */trochia/bin/*|*/trochia) return 0 ;; esac
-  head -c 4096 "$1" 2>/dev/null | grep -q "trochia"
+  if [ -L "$1" ]; then case "$(readlink "$1")" in */trochia|trochia) return 0 ;; esac; fi
+  [ -e "$1" ] && head -c 4096 "$1" 2>/dev/null | grep -q "trochia"
 }
 
 remove_alias() {  # remove_alias DIR: drop DIR/bus if it is ours
@@ -85,11 +80,15 @@ install_alias() {
   say "alias $2/bus -> $1"
 }
 
-remove_shim() {
-  for n in bus trochia; do
-    if [ -L "$BIN/$n" ] && case "$(readlink "$BIN/$n")" in "$SHARE"/*) true ;; *) false ;; esac; then rm -f "$BIN/$n"; fi
-  done
-  rm -rf "$SHARE"
+# versions before 0.7 were a uv tool or a Python copy in $SHARE
+remove_python_version() {
+  if command -v uv >/dev/null 2>&1 && uv tool list 2>/dev/null | grep -q '^trochia '; then
+    uv tool uninstall trochia >/dev/null 2>&1 && say "removed the Python version (uv tool)"
+  fi
+  if [ -d "$SHARE" ]; then
+    if [ -L "$BIN/trochia" ]; then rm -f "$BIN/trochia"; fi
+    rm -rf "$SHARE"
+  fi
 }
 
 # remove a file/dir only if it is ours (mentions trochia)
@@ -99,12 +98,9 @@ remove_ours() {
 }
 
 if [ -n "$UNINSTALL" ]; then
-  if command -v uv >/dev/null 2>&1; then
-    remove_alias "$(python3 -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$(uv tool dir --bin 2>/dev/null || echo "$BIN")")"
-    if uv tool list 2>/dev/null | grep -q '^trochia '; then uv tool uninstall trochia && say "removed uv tool trochia"; fi
-  fi
   remove_alias "$BIN"
-  remove_shim
+  remove_python_version
+  rm -f "$BIN/trochia"
   remove_ours "$AGENTS_SKILLS/trochia"
   remove_ours "$OC_DIR/skills/trochia"; remove_ours "$OC_DIR/commands/bus.md"
   remove_ours "$PI_DIR/skills/trochia"; remove_ours "$PI_DIR/prompts/bus.md"
@@ -123,31 +119,23 @@ fetch_src() {  # sets SRCDIR to a directory holding the repo files
 SRCDIR=""
 
 if [ -z "$NO_CLI" ]; then
-  command -v python3 >/dev/null 2>&1 || { say "python3 >= 3.9 is required"; exit 1; }
-  python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { say "python3 >= 3.9 is required"; exit 1; }
-  if [ -z "$NO_UV" ] && command -v uv >/dev/null 2>&1; then
-    if [ -n "$SRC" ]; then target="$SRC"; else target="git+https://github.com/$REPO@$REF"; fi
-    remove_shim
-    uv tool install --force --reinstall --quiet "$target"
-    UVBIN=$(python3 -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$(uv tool dir --bin 2>/dev/null || echo "$HOME/.local/bin")")
-    say "installed with uv tool ($target): $UVBIN/trochia"
-    install_alias "$UVBIN/trochia" "$UVBIN"
-    case ":$PATH:" in *":$UVBIN:"*) ;; *) say "note: add $UVBIN to PATH" ;; esac
-    "$UVBIN/trochia" --version
-  else
-    fetch_src
-    rm -rf "$SHARE"
-    mkdir -p "$SHARE" "$BIN"
-    cp -R "$SRCDIR/trochia" "$SRCDIR/bin" "$SRCDIR/board" "$SHARE/"
-    find "$SHARE" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
-    rm -f "$SHARE/bin/bus"  # v0.2 launcher; the alias is a symlink to trochia now
-    chmod +x "$SHARE/bin/trochia"
-    ln -sf "$SHARE/bin/trochia" "$BIN/trochia"
-    say "installed $BIN/trochia -> $SHARE/bin/trochia"
-    install_alias "$SHARE/bin/trochia" "$BIN"
-    case ":$PATH:" in *":$BIN:"*) ;; *) say "note: add $BIN to PATH" ;; esac
-    "$BIN/trochia" --version
+  command -v blood >/dev/null 2>&1 || PATH="$PATH:$HOME/.blood/bin"
+  command -v blood >/dev/null 2>&1 || { say "Blood is required: https://github.com/anomalyco/blood#get-started"; exit 1; }
+  fetch_src
+  say "building"
+  if ! (cd "$SRCDIR" && blood pkg fetch && blood build trochia.main --release -o "$tmp/trochia.bin") >"$tmp/build.log" 2>&1; then
+    cat "$tmp/build.log" >&2
+    exit 1
   fi
+  remove_python_version
+  mkdir -p "$BIN"
+  # rename into place: a running daemon keeps its old file
+  cp "$tmp/trochia.bin" "$BIN/.trochia.$$"
+  mv -f "$BIN/.trochia.$$" "$BIN/trochia"
+  say "installed $BIN/trochia"
+  install_alias "$BIN/trochia" "$BIN"
+  case ":$PATH:" in *":$BIN:"*) ;; *) say "note: add $BIN to PATH" ;; esac
+  "$BIN/trochia" --version
 fi
 
 put_skill() {  # put_skill DESTDIR

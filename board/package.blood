@@ -1,4 +1,0 @@
-Package {
-    name: "board"
-    entry: "board.main"
-}

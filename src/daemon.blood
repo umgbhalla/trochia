@@ -1,0 +1,1007 @@
+namespace trochia
+
+/// A live run's child: the command itself, or `rex wait` on its block.
+priv struct Proc {
+    id: str
+    kid: Kid
+    notify: str
+    pane: Option<Pane> = .None
+    out: std.bytes.Bytes
+}
+
+/// A visible run that was asked to stop, and when to SIGTERM it.
+priv struct Hard {
+    id: str
+    at: i64
+}
+
+priv struct Wait {
+    who: str
+    include_self: bool
+    kinds: Vec<str>
+    deadline: i64
+    me: Me
+}
+
+priv struct Conn {
+    fd: i32
+    inbox: std.bytes.Bytes
+    out: std.bytes.Bytes
+    sent: u64 = 0
+    wait: Option<Wait> = .None
+    sub: bool = false
+    /// Close once `out` is flushed.
+    closing: bool = false
+    gone: bool = false
+}
+
+priv struct Bus {
+    db: bsqlite.Database
+    nudger: Nudger
+    procs: Vec<Proc>
+    runs: Vec<Run> = []
+    hard: Vec<Hard> = []
+    conns: Vec<Conn> = []
+    sessions: Vec<Session> = []
+    humans: Vec<Session> = []
+    /// Human name to the epoch milliseconds it was last seen.
+    human_seen: Map<str, i64> = Map.new()
+    claims: Map<str, str> = Map.new()
+    imported: Option<Imported> = .None
+    next_id: i64 = 1
+    stop: bool = false
+}
+
+/// Runs the daemon in the foreground until `stop`, SIGTERM or SIGINT. Returns the exit code.
+pub fn serve(c: Ctx) -> u8 needs { Sys } fails { Error } {
+    ensure_dirs(c)?
+    if exists(c.sock) {
+        if sock_alive(c) {
+            say("trochia already running at ${c.sock}")
+            return 0
+        }
+        remove(c.sock)
+    }
+    let b = Bus { db: open_rw(c.db)?, nudger: Nudger.new(), procs: Vec.new_linear() }
+    let failed: Option<str> = try {
+        bus_run(mut b, c)?
+        .None
+    } catch { e => .Some(e.text()) }
+    bus_end(move b)
+    if failed is .Some(why) { fail .Failed { why: why } }
+    0
+}
+
+priv fn bus_end(move b: Bus) needs { Sys } {
+    let Bus { db, nudger, procs, conns, .. } = move b
+    for x in conns { bus_close_fd(x.fd) }
+    Vec.drain_with(move procs) { move p => bus_drop_proc(move p) }
+    Nudger.stop(move nudger)
+    bsqlite.Database.close(move db)
+}
+
+/// Background commands outlive the daemon; `rex wait` helpers do not.
+priv fn bus_drop_proc(move p: Proc) needs { Sys } {
+    let Proc { kid, pane, .. } = move p
+    if pane is .Some(_) { Kid.end(move kid) } else { Kid.release(move kid) }
+}
+
+priv fn bus_load(mut b: Bus, c: Ctx) needs { Sys } fails { Error } {
+    b.imported = import_legacy(mut b.db, c)?
+    if b.imported is .Some(i) {
+        say("imported legacy state: {\"messages\": ${i.messages}, \"cursors\": ${i.cursors}, \"claims\": ${i.claims}, \"sessions\": ${i.sessions}}")
+    }
+    b.next_id = last_id(mut b.db)? + 1
+    b.claims = claims(mut b.db)?
+    b.sessions = sessions(mut b.db)?
+    lose_runs(mut b.db)?
+    bus_prune(mut b)
+}
+
+priv fn bus_run(mut b: Bus, c: Ctx) needs { Sys } fails { Error } {
+    bus_load(mut b, c)?
+    try {
+        let signals = std.sys.Signals.open([.Term, .Int])?
+        defer { signals.close() ?? () }
+        let listener = std.sys.Unix.listen_with_mode(c.sock, 64, 0o600)?
+        defer {
+            std.sys.Net.close_quiet(move listener)
+            remove(c.sock)
+        }
+        std.sys.Net.set_nonblocking(listener, true)?
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        let lfd = listener.borrow().raw_fd()
+        std.sys.Poll.register(mut poll, lfd, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+            std.sys.Poll.register(mut poll, fd.raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        }
+        bus_note(mut b, c, "bus", "all", "status", "bus up pid=${std.sys.Process.pid()}")
+        say("trochia serving ${c.sock} (db ${c.db})")
+        let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+        let next_spool: i64 = 0
+        while !b.stop {
+            if mono_ms() >= next_spool {
+                bus_spool(mut b, c)
+                next_spool = mono_ms() + 500
+            }
+            bus_tick(mut b, c)
+            bus_wake(mut b)
+            bus_flush(mut b, mut poll)
+            ready.clear()
+            let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(bus_sleep_ns(b, next_spool)))?
+            for ev in ready {
+                if ev.token.raw == 0 {
+                    bus_accept(mut b, mut poll, listener)
+                } else if ev.token.raw > 1 {
+                    bus_hear(mut b, c, (ev.token.raw - 2).to_i64().to_i32(), ev.readable || ev.hangup, ev.hangup || ev.error)
+                }
+            }
+            while std.sys.Signals.try_recv(signals)? is .Some(_) { b.stop = true }
+        }
+        // Let the stop reply go out.
+        let until = mono_ms() + 100
+        bus_flush(mut b, mut poll)
+        while mono_ms() < until && bus_unsent(b) {
+            sleep_ms(5)
+            bus_flush(mut b, mut poll)
+        }
+    } catch { e => fail io(e) }
+}
+
+priv fn bus_sleep_ns(b: Bus, next_spool: i64) -> u64 needs { Sys } {
+    let now = mono_ms()
+    let next = next_spool
+    for x in b.conns { if x.wait is .Some(w) { next = std.num.min(next, w.deadline) } }
+    for h in b.hard { next = std.num.min(next, h.at) }
+    if !b.procs.is_empty() || Nudger.busy(b.nudger) { next = std.num.min(next, now + 100) }
+    if next > now { (next - now).to_u64() * 1000000 } else { 0 }
+}
+
+// ---------------------------------------------------------------- sockets
+
+priv fn bus_close_fd(fd: i32) needs { Sys } { std.sys.Net.close_quiet(move std.os.from_raw(fd)) }
+
+priv fn bus_accept(mut b: Bus, mut poll: std.sys.Poller, listener: std.os.Fd) needs { Sys } {
+    loop {
+        let got: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { _ => .None }
+        let .Some(client) = move got else { break }
+        try { std.sys.Net.set_nonblocking(client, true)? } catch { _ => () }
+        let fd = std.os.into_raw(move client)
+        let token = std.sys.Token { raw: fd.to_i64().to_u64() + 2 }
+        let watched = try {
+            std.sys.Poll.register(mut poll, fd, token, std.sys.Interest.of(.Readable))?
+            true
+        } catch { _ => false }
+        if watched {
+            b.conns.push(Conn { fd: fd, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() })
+        } else {
+            bus_close_fd(fd)
+        }
+    }
+}
+
+/// Reads what arrived on one client and answers its request line.
+priv fn bus_hear(mut b: Bus, c: Ctx, fd: i32, readable: bool, dead: bool) needs { Sys } {
+    let found: Option<u64> = .None
+    for i in 0..b.conns.len() { if b.conns[i].fd == fd { found = .Some(i) } }
+    let .Some(i) = found else { return }
+    if b.conns[i].closing {
+        if dead { b.conns[i].gone = true }
+        return
+    }
+    if !readable {
+        if dead { b.conns[i].gone = true }
+        return
+    }
+    let ended = false
+    let f = std.os.from_raw(fd)
+    loop {
+        let n: i64 = try { std.sys.Net.recv_upto(f, mut b.conns[i].inbox, 65536)?.to_i64() } catch { e => if e.kind is .WouldBlock { -1 } else { 0 } }
+        if n == 0 { ended = true }
+        if n <= 0 || b.conns[i].inbox.len() > 65536 { break }
+    }
+    let _ = std.os.into_raw(move f)
+    // Only the first line is a request; a parked or streaming client says nothing more.
+    if b.conns[i].wait is .Some(_) || b.conns[i].sub {
+        b.conns[i].inbox = std.bytes.Bytes.new()
+        if ended { b.conns[i].gone = true }
+        return
+    }
+    let len = b.conns[i].inbox.len()
+    let nl = std.bytes.find_byte(b.conns[i].inbox.view_of(), 0, len, '\n')
+    if nl > 65536 {
+        let what = if nl < len { "found, but chunk is longer than limit" } else { "not found, and chunk exceed the limit" }
+        bus_answer(mut b.conns[i], refuse("ValueError('Separator is ${what}')"))
+    } else if nl < len || (ended && len > 0) {
+        let line = std.text.from_utf8_lossy(b.conns[i].inbox.view_range(0, nl))
+        b.conns[i].inbox = std.bytes.Bytes.new()
+        if bus_request(mut b, c, i, line) is .Some(r) { bus_answer(mut b.conns[i], r) }
+        if ended && (b.conns[i].wait is .Some(_) || b.conns[i].sub) { b.conns[i].gone = true }
+    } else if ended {
+        b.conns[i].gone = true
+    }
+}
+
+priv fn bus_line(mut x: Conn, json: str) {
+    x.out.push_str(json)
+    x.out.push_byte('\n')
+}
+
+priv fn bus_answer(mut x: Conn, r: Reply) {
+    bus_line(mut x, std.json.encode(r))
+    x.wait = .None
+    x.closing = true
+}
+
+/// Sends what each socket takes now, closes finished ones and sets what to wait for.
+priv fn bus_flush(mut b: Bus, mut poll: std.sys.Poller) needs { Sys } {
+    let i: u64 = 0
+    while i < b.conns.len() {
+        if !b.conns[i].gone { bus_write(mut b.conns[i]) }
+        let fd = b.conns[i].fd
+        let left = b.conns[i].sent < b.conns[i].out.len()
+        if b.conns[i].gone || (b.conns[i].closing && !left) {
+            std.sys.Poll.deregister(mut poll, fd) ?? ()
+            bus_close_fd(fd)
+            try { let _ = b.conns.remove(i)?; () } catch { _ => () }
+            continue
+        }
+        let interest = if b.conns[i].closing { std.sys.Interest.of(.Writable) } else if left { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) }
+        std.sys.Poll.modify(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() + 2 }, interest) ?? ()
+        i += 1
+    }
+}
+
+priv fn bus_write(mut x: Conn) needs { Sys } {
+    let f = std.os.from_raw(x.fd)
+    while x.sent < x.out.len() {
+        let n: i64 = try { std.sys.Net.send_from(f, x.out, x.sent)?.to_i64() } catch { e => if e.kind is .WouldBlock { 0 } else { -1 } }
+        if n < 0 { x.gone = true }
+        if n <= 0 { break }
+        x.sent += n.to_u64()
+    }
+    let _ = std.os.into_raw(move f)
+    if x.sent > 0 && (x.sent == x.out.len() || x.sent > 1048576) {
+        x.out.consume(x.sent)
+        x.sent = 0
+    }
+}
+
+priv fn bus_unsent(b: Bus) -> bool {
+    for x in b.conns { if x.closing && x.sent < x.out.len() { return true } }
+    false
+}
+
+// ---------------------------------------------------------------- messages
+
+priv fn bus_text(v: Option<str>) -> Option<str> {
+    if v is .Some(s) { if !s.is_empty() { return .Some(s.clone()) } }
+    .None
+}
+
+priv fn bus_or(v: Option<str>, other: str) -> str { bus_text(v) ?? other.clone() }
+
+/// Stores a message and hands it to subscribers and the nudger. `meta` is who sent it.
+priv fn bus_post(mut b: Bus, c: Ctx, sender: str, to: str, kind: str, body: str, ref: Option<str>, meta: Option<Me>) -> Message needs { Sys } fails { Error } {
+    let m = Message {
+        id: b.next_id,
+        ts: stamp(),
+        sender: if sender.is_empty() { "user" } else { sender.clone() },
+        to: if to.is_empty() { "all" } else { to.clone() },
+        kind: if kind.is_empty() { "chat" } else { kind.clone() },
+        body: body.clone(),
+        ref: ref.clone(),
+    }
+    if meta is .Some(me) {
+        m.client = bus_text(me.client)
+        m.sid = bus_text(me.sid)
+        m.agent_pid = me.agent_pid
+        m.verified = .Some(me.verified)
+        m.flag = bus_text(me.flag)
+    }
+    b.next_id += 1
+    insert_msg(mut b.db, m)?
+    let json = std.json.encode(m)
+    for i in 0..b.conns.len() { if b.conns[i].sub { bus_line(mut b.conns[i], json) } }
+    Nudger.on_message(mut b.nudger, c, m, b.sessions)
+    m
+}
+
+/// A post nobody waits for: a failure is only printed.
+priv fn bus_note(mut b: Bus, c: Ctx, sender: str, to: str, kind: str, body: str) needs { Sys } {
+    bus_tell(mut b, c, sender, to, kind, body, .None, .None)
+}
+
+priv fn bus_tell(mut b: Bus, c: Ctx, sender: str, to: str, kind: str, body: str, ref: Option<str>, meta: Option<Me>) needs { Sys } {
+    try {
+        let _ = bus_post(mut b, c, sender, to, kind, body, ref, meta)?
+    } catch { e => warn("trochia: post failed: ${e.text()}") }
+}
+
+priv fn bus_unread(mut b: Bus, who: str, include_self: bool) -> Vec<Message> needs { Sys } fails { Error } {
+    let after = get_cursor(mut b.db, who)?
+    unread(mut b.db, who, after, include_self)?
+}
+
+/// Answers each parked `wait` that has a matching message or has timed out.
+priv fn bus_wake(mut b: Bus) needs { Sys } {
+    for i in 0..b.conns.len() {
+        if b.conns[i].gone { continue }
+        let .Some(w) = b.conns[i].wait.clone() else { continue }
+        let got: Option<Reply> = try { bus_waited(mut b, w)? } catch { e => .Some(refuse(e.text())) }
+        if got is .Some(r) { bus_answer(mut b.conns[i], r) }
+    }
+}
+
+priv fn bus_waited(mut b: Bus, w: Wait) -> Option<Reply> needs { Sys } fails { Error } {
+    let ms = bus_unread(mut b, w.who, w.include_self)?
+    let hit = false
+    for m in ms { if w.kinds.is_empty() || w.kinds.contains(m.kind) { hit = true } }
+    if hit {
+        set_cursor(mut b.db, w.who, ms[ms.len() - 1].id)?
+        return .Some(Reply { ok: true, msgs: .Some(move ms), me: .Some(w.me.clone()) })
+    }
+    if mono_ms() >= w.deadline {
+        return .Some(Reply { ok: true, msgs: .Some([]), timeout: .Some(true), me: .Some(w.me.clone()) })
+    }
+    .None
+}
+
+// ---------------------------------------------------------------- identity
+
+/// Python's `repr` of a string, for refusals.
+priv fn bus_repr(s: str) -> str {
+    let q = if s.contains("'") && !s.contains("\"") { "\"" } else { "'" }
+    let t = s.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    if q == "'" { t = t.replace("'", "\\'") }
+    "${q}${t}${q}"
+}
+
+priv fn bus_num(v: Option<i64>) -> str { if v is .Some(n) { "$n" } else { "None" } }
+
+priv fn bus_find(b: Bus, key: str) -> Option<u64> {
+    for i in 0..b.sessions.len() { if b.sessions[i].key == key { return .Some(i) } }
+    .None
+}
+
+priv fn bus_del(mut b: Bus, key: str) needs { Sys } {
+    if bus_find(b, key) is .Some(i) { try { let _ = b.sessions.remove(i)?; () } catch { _ => () } }
+    try { del_session(mut b.db, key)? } catch { e => warn("trochia: ${e.text()}") }
+}
+
+priv fn bus_put(mut b: Bus, s: Session) needs { Sys } fails { Error } {
+    if bus_find(b, s.key) is .Some(i) { b.sessions[i] = s.clone() } else { b.sessions.push(s.clone()) }
+    put_session(mut b.db, s)?
+}
+
+/// Is the agent process behind a registry entry still the same one? Guards against pid reuse.
+priv fn bus_live(mut b: Bus, key: str) -> bool needs { Sys } {
+    let .Some(i) = bus_find(b, key) else { return false }
+    let e = b.sessions[i].clone()
+    let pid = e.agent_pid ?? 0
+    if pid == 0 || !alive(pid) { return false }
+    let start = bus_text(proc_start(pid))
+    let known = bus_text(e.agent_start)
+    if start is .Some(s) && known is .Some(k) { if s != k { return false } }
+    if agent_of(pid) != e.client { return false }
+    if start is .Some(s) && known is .None {
+        // Imported from v0.2: bind the start time now.
+        e.agent_start = .Some(s.clone())
+        try { bus_put(mut b, e)? } catch { x => warn("trochia: ${x.text()}") }
+    }
+    true
+}
+
+priv fn bus_keys(b: Bus) -> Vec<str> {
+    let keys: Vec<str> = []
+    for s in b.sessions { keys.push(s.key.clone()) }
+    keys
+}
+
+priv fn bus_prune(mut b: Bus) needs { Sys } {
+    for key in bus_keys(b) { if !bus_live(mut b, key) { bus_del(mut b, key) } }
+    let cutoff = epoch_ms() - 86400000
+    let i: u64 = 0
+    while i < b.humans.len() {
+        if (b.human_seen.get_str(b.humans[i].name) ?? 0) < cutoff {
+            b.human_seen.remove(b.humans[i].name.clone())
+            try { let _ = b.humans.remove(i)?; () } catch { _ => () }
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// Who else holds `name`, as (client, pid): a live agent other than `key`, or, for an agent's
+/// `key`, a human.
+priv fn bus_holder(mut b: Bus, c: Ctx, name: str, key: Option<str>) -> Option<(str, Option<i64>)> needs { Sys } {
+    for k in bus_keys(b) {
+        let .Some(i) = bus_find(b, k) else { continue }
+        if b.sessions[i].name != name { continue }
+        if key is .Some(mine) { if mine == k { continue } }
+        if bus_live(mut b, k) {
+            let .Some(j) = bus_find(b, k) else { continue }
+            let holds = (b.sessions[j].client ?? "None").clone()
+            let at = b.sessions[j].agent_pid
+            return .Some((holds, at))
+        }
+        bus_del(mut b, k)
+    }
+    if key is .Some(_) && (b.human_seen.contains(name.clone()) || c.cfg.human_names.contains(name)) {
+        return .Some(("human", .None))
+    }
+    .None
+}
+
+priv fn bus_env_names(cands: Map<str, Option<str>>) -> str {
+    let names: Vec<str> = []
+    for (k, _) in cands.entries() { names.push(k.clone()) }
+    names.sort()
+    std.text.join(names, ",")
+}
+
+/// Decides who is calling from peer credentials and process ancestry; the request's me, client and
+/// sid are only hints. A refusal is a failure.
+priv fn bus_identify(mut b: Bus, c: Ctx, req: Request, fd: i32) -> Me needs { Sys } fails { Error } {
+    let want = bus_text(.Some((req.me ?? "").trim().clone()))
+    let rename = req.rename ?? false
+    let hint = bus_text(req.client)
+    let hint_sid = bus_text(req.sid)
+    let cands: Map<str, Option<str>> = req.env.clone() ?? Map.new()
+    let cwd = bus_text(req.cwd)
+    let allow = c.cfg.allow_impersonation
+    if want is .Some(w) { if w == "bus" { fail .Failed { why: "name 'bus' is reserved for the daemon" } } }
+    if rename && want is .None { fail .Failed { why: "--rename needs a name (--me NAME or BUS_ME)" } }
+    let from = peer(fd)
+    if from is .Some(p) {
+        if p.uid != uid() { fail .Failed { why: "peer uid ${p.uid} is not the daemon's uid ${uid()}" } }
+    }
+    let .Some(p) = from else {
+        // No peer credentials here: trust the request, marked unverified.
+        let name = want.clone() ?? hint.clone() ?? "user"
+        return Me { name: name, client: hint.clone(), sid: hint_sid.clone() }
+    }
+    let stops: Vec<i64> = []
+    for r in b.runs { if r.code is .None && r.pid is .Some(n) { stops.push(n) } }
+    let hit = find_agent(p.pid, stops)
+    let by_run = false
+    let client: Option<str> = .None
+    let apid: Option<i64> = .None
+    let sid: Option<str> = .None
+    let fallback: Option<str> = .None
+    let flag: Option<str> = .None
+    let said = hint.clone() ?? bus_env_names(cands)
+    if hit is .Some(h) {
+        if h.run {
+            // A `trochia run` child acts for the run's owner.
+            by_run = true
+            for r in b.runs {
+                if r.code is .None && r.pid == .Some(h.pid) {
+                    client = bus_text(r.client)
+                    apid = r.agent_pid
+                    sid = bus_text(r.sid)
+                    fallback = bus_text(r.who)
+                }
+            }
+        } else {
+            client = .Some(h.client.clone())
+            apid = .Some(h.pid)
+            sid = cands.get_str(h.client) ?? .None
+            let same = if hint is .Some(x) { x == h.client } else { false }
+            if same && hint_sid is .Some(_) { sid = hint_sid.clone() }
+            if (cands.len() > 0 || hint is .Some(_)) && !cands.contains(h.client.clone()) && !same {
+                flag = .Some("env says ${said}, process is ${h.client}")
+            }
+        }
+    } else if cands.len() > 0 || hint is .Some(_) {
+        flag = .Some("env says ${said}, no agent process found")
+    }
+    let t = stamp()
+    let .Some(kind) = client else {
+        let name = want ?? fallback ?? (if c.cfg.human_names.is_empty() { "user" } else { c.cfg.human_names[0].clone() })
+        if bus_holder(mut b, c, name, .None) is .Some(h) {
+            if !allow { fail .Failed { why: "name ${bus_repr(name)} belongs to ${h.0} pid ${bus_num(h.1)}" } }
+        }
+        bus_human(mut b, name, t, cwd)
+        return Me { name: name, verified: true, flag: flag }
+    }
+    let key = "${kind}:${bus_num(apid)}"
+    if multi_session(kind) && sid is .Some(s) { if !s.is_empty() { key = "${key}:${s}" } }
+    let pid = apid ?? 0
+    let start: Option<str> = if pid != 0 { bus_text(proc_start(pid)) } else { .None }
+    if bus_find(b, key) is .Some(i) {
+        if bus_text(b.sessions[i].agent_start) is .Some(old) && start is .Some(new) {
+            // Same pid, different process: the old binding is stale.
+            if old != new { bus_del(mut b, key) }
+        }
+    }
+    if want is .Some(w) {
+        if bus_holder(mut b, c, w, .Some(key.clone())) is .Some(h) {
+            if !allow {
+                if h.0 == "human" { fail .Failed { why: "name ${bus_repr(w)} is reserved for humans (no agent process)" } }
+                fail .Failed { why: "name ${bus_repr(w)} belongs to ${h.0} pid ${bus_num(h.1)}" }
+            }
+        }
+    }
+    let known: Option<Session> = if bus_find(b, key) is .Some(i) { .Some(b.sessions[i].clone()) } else { .None }
+    let reg = ""
+    if rename && want is .Some(w) {
+        reg = w.clone()
+    } else if known is .Some(e) {
+        reg = e.name.clone()
+    } else if fallback is .Some(d) {
+        reg = d.clone()
+    } else {
+        reg = kind.clone()
+        let n: i64 = 1
+        while bus_holder(mut b, c, reg, .Some(key.clone())) is .Some(_) {
+            n += 1
+            reg = "${kind}-${n}"
+        }
+    }
+    let ent = known ?? Session { name: "", first_seen: .Some(t.clone()) }
+    ent.key = key
+    ent.name = reg.clone()
+    ent.client = .Some(kind.clone())
+    ent.sid = sid.clone()
+    ent.agent_pid = apid
+    if cwd is .Some(d) { ent.cwd = .Some(d.clone()) }
+    ent.last_seen = .Some(t)
+    if start is .Some(s) { ent.agent_start = .Some(s.clone()) }
+    if !by_run { bus_bind_pane(c, mut ent, req.mux) }
+    bus_put(mut b, ent)?
+    Me { name: want ?? reg.clone(), session_name: .Some(reg.clone()), client: .Some(kind.clone()), sid: sid, agent_pid: apid, verified: true, flag: flag }
+}
+
+priv fn bus_human(mut b: Bus, name: str, t: str, cwd: Option<str>) needs { Sys } {
+    let at: Option<u64> = .None
+    for i in 0..b.humans.len() { if b.humans[i].name == name { at = .Some(i) } }
+    if at is .None {
+        at = .Some(b.humans.len())
+        b.humans.push(Session { name: name.clone(), client: .Some("human"), first_seen: .Some(t.clone()) })
+    }
+    let i = at ?? 0
+    b.humans[i].last_seen = .Some(t.clone())
+    if cwd is .Some(d) { b.humans[i].cwd = .Some(d.clone()) }
+    b.human_seen.insert(name.clone(), epoch_ms())
+}
+
+/// Finds and verifies the pane of an agent session once, and labels it when `mux_label` is on.
+priv fn bus_bind_pane(c: Ctx, mut ent: Session, hint: Option<Pane>) needs { Sys } {
+    if hint is .None && c.cfg.mux != "rex" { return }
+    let probe = hint.clone() ?? Pane { mux: c.cfg.mux.clone() }
+    if !rex_on(c, .Some(probe)) { return }
+    let cur = ent.pane.clone() ?? Pane {}
+    let hid: Option<str> = if hint is .Some(h) { bus_text(h.id) } else { .None }
+    let same = if hid is .Some(x) { cur.id == .Some(x.clone()) } else { true }
+    let tried = hid.clone() ?? "-"
+    let checked = if cur.checked is .Some(x) { x == tried } else { false }
+    if !(cur.verified && same) && !checked {
+        let found = locate(hint.clone(), ent.agent_pid ?? 0, hid is .Some(_) || c.cfg.mux == "rex")
+        if found is .Some(p) {
+            cur = p.clone()
+            cur.verified = true
+        } else {
+            cur = Pane { checked: .Some(tried.clone()) }
+        }
+        ent.pane = .Some(cur.clone())
+    }
+    let want = "bus:${ent.name}"
+    let labelled = if cur.label is .Some(l) { l == want } else { false }
+    if c.cfg.mux_label && cur.verified && !labelled && label_pane(cur, want) {
+        cur.label = .Some(want)
+        ent.pane = .Some(cur)
+    }
+}
+
+// ---------------------------------------------------------------- requests
+
+priv fn bus_state(c: Ctx, s: Session) -> Option<str> needs { Sys } {
+    let .Some(p) = s.pane.clone() else { return .None }
+    if !p.verified { return .None }
+    if !rex_on(c, .Some(p.clone())) { return .Some("unknown") }
+    .Some(status(p, s.agent_pid ?? 0, s.client ?? "").state.clone())
+}
+
+priv fn bus_who(mut b: Bus, c: Ctx) -> Vec<Session> needs { Sys } {
+    bus_prune(mut b)
+    let rows: Vec<Session> = []
+    for s in b.sessions {
+        let r = s.clone()
+        r.key = ""
+        r.live = true
+        r.nudge_on = nudge_allowed(c, r)
+        if r.pane is .Some(p) {
+            if p.verified {
+                r.pane_id = p.id.clone()
+                r.state = bus_state(c, r)
+            }
+        }
+        rows.push(r)
+    }
+    for h in b.humans {
+        let r = h.clone()
+        r.live = true
+        rows.push(r)
+    }
+    rows.sort_by_key { r => (r.first_seen ?? "").clone() }
+    rows
+}
+
+/// The reply to the request on connection `i`, or `None` when it stays open.
+priv fn bus_request(mut b: Bus, c: Ctx, i: u64, line: str) -> Option<Reply> needs { Sys } {
+    try {
+        let raw = std.json.Value.parse(line)?
+        if raw.get_view("op") is .None { return .Some(refuse("unknown op None")) }
+        let req = std.json.decode<Request>(line)?
+        try { bus_handle(mut b, c, i, req)? } catch { e => .Some(refuse(e.text())) }
+    } catch { e => .Some(refuse("JSONDecodeError(${bus_repr("${e}")})")) }
+}
+
+priv fn bus_need(v: Option<str>, key: str) -> str fails { Error } {
+    let .Some(s) = v else { fail .Failed { why: "KeyError('${key}')" } }
+    s.clone()
+}
+
+priv fn bus_handle(mut b: Bus, c: Ctx, i: u64, req: Request) -> Option<Reply> needs { Sys } fails { Error } {
+    let op = req.op.clone()
+    let me = Me { name: "" }
+    let identified: Vec<str> = ["send", "read", "wait", "claim", "release", "run", "stop", "whoami", "nudge"]
+    if identified.contains(op) {
+        me = bus_identify(mut b, c, req, b.conns[i].fd)?
+    }
+    let who = me.name.clone()
+    let inc = req.include_self ?? false
+    let r = match op {
+        "ping" => bus_ping(b, c),
+        "nudge" => bus_nudge(mut b, c, req, me)?,
+        "whoami" => Reply { ok: true, me: .Some(me.clone()) },
+        "who" => Reply { ok: true, sessions: .Some(bus_who(mut b, c)) },
+        "send" => {
+            let m = bus_post(mut b, c, who, req.to ?? "", req.kind ?? "", req.body ?? "", req.ref, .Some(me.clone()))?
+            Reply { ok: true, msg: .Some(move m), me: .Some(me.clone()) }
+        },
+        "read" => {
+            let ms = bus_unread(mut b, who, inc)?
+            if !(req.peek ?? false) {
+                if !ms.is_empty() { set_cursor(mut b.db, who, ms[ms.len() - 1].id)? }
+                Nudger.seen(mut b.nudger, who)
+            }
+            Reply { ok: true, msgs: .Some(move ms), me: .Some(me.clone()) }
+        },
+        "wait" => {
+            Nudger.seen(mut b.nudger, who)
+            let secs = std.num.min(req.timeout ?? 300.0, 1000000000.0)
+            let ms = if secs > 0.0 { (secs * 1000.0).to_i64() } else { 0 }
+            b.conns[i].wait = .Some(Wait { who: who.clone(), include_self: inc, kinds: req.kinds.clone() ?? [], deadline: mono_ms() + ms, me: me.clone() })
+            return .None
+        },
+        "hist" => {
+            let q = Query { n: req.n ?? 30, sender: bus_text(req.sender), to: bus_text(req.to), kinds: req.kinds.clone() ?? [], grep: req.grep.clone() ?? "" }
+            Reply { ok: true, msgs: .Some(hist(mut b.db, q)?) }
+        },
+        "claim" => bus_claim(mut b, c, req, me)?,
+        "release" => bus_release(mut b, c, req, me)?,
+        "claims" => Reply { ok: true, claims: .Some(b.claims.clone()) },
+        "run" => Reply { ok: true, run: .Some(bus_start(mut b, c, req, me)?) },
+        "runs" => Reply { ok: true, runs: .Some(bus_list(mut b)?) },
+        "kill" => bus_kill(mut b, bus_need(req.id, "id")?),
+        "stop" => {
+            let _ = bus_post(mut b, c, "bus", "all", "status", "bus stopping (requested by ${who})", .None, .None)?
+            b.stop = true
+            Reply { ok: true }
+        },
+        "sub" => {
+            for m in hist(mut b.db, Query { n: req.n ?? 20 })? { bus_line(mut b.conns[i], std.json.encode(m)) }
+            b.conns[i].sub = true
+            return .None
+        },
+        _ => refuse("unknown op ${op}"),
+    }
+    .Some(move r)
+}
+
+priv fn bus_ping(b: Bus, c: Ctx) -> Reply needs { Sys } {
+    Reply {
+        ok: true,
+        version: .Some(VERSION.clone()),
+        pid: .Some(std.sys.Process.pid().to_i64()),
+        next_id: .Some(b.next_id),
+        runs: .Some(std.json.Value.from_i64(b.runs.len().to_i64())),
+        root: .Some(c.cfg.root.clone()),
+        state: .Some(c.state.clone()),
+        sock: .Some(c.sock.clone()),
+        db: .Some(c.db.clone()),
+        imported: b.imported.clone(),
+        rex_block: env("REX_BLOCK"),
+        nudge: .Some(c.cfg.nudge.clone()),
+        pending_nudges: .Some(Nudger.pending(b.nudger)),
+    }
+}
+
+priv fn bus_nudge(mut b: Bus, c: Ctx, req: Request, me: Me) -> Reply needs { Sys } fails { Error } {
+    let target = bus_or(req.target, me.name)
+    if target != me.name && me.client is .Some(_) {
+        return refuse("only the agent itself or a human can change ${target}'s nudge setting")
+    }
+    let found: Option<str> = .None
+    for k in bus_keys(b) {
+        let .Some(i) = bus_find(b, k) else { continue }
+        if found is .None && b.sessions[i].name == target && bus_live(mut b, k) { found = .Some(k.clone()) }
+    }
+    let .Some(key) = found else { return refuse("no live agent session named ${bus_repr(target)} (humans are never nudged)") }
+    let .Some(i) = bus_find(b, key) else { return refuse("no live agent session named ${bus_repr(target)} (humans are never nudged)") }
+    let e = b.sessions[i].clone()
+    let act = bus_or(req.action, "status")
+    if act == "on" || act == "off" {
+        e.nudge = .Some(if act == "on" { 1 } else { 0 })
+        bus_put(mut b, e)?
+        if act == "off" { Nudger.drop(mut b.nudger, target) }
+    }
+    let pane: Option<str> = .None
+    if e.pane is .Some(p) { if p.verified { pane = p.id.clone() } }
+    Reply {
+        ok: true,
+        name: .Some(target.clone()),
+        optin: .Some((e.nudge ?? 0) != 0),
+        mode: .Some(c.cfg.nudge.clone()),
+        effective: .Some(nudge_allowed(c, e)),
+        // Always present: older clients read both keys.
+        pane: .Some(pane ?? ""),
+        state: .Some(bus_state(c, e) ?? ""),
+        pending: .Some(Nudger.pending(b.nudger).get_str(target) ?? 0),
+    }
+}
+
+priv fn bus_claim(mut b: Bus, c: Ctx, req: Request, me: Me) -> Reply needs { Sys } fails { Error } {
+    let p = bus_need(req.path, "path")?
+    let owner = b.claims.get_str(p) ?? ""
+    if !owner.is_empty() && owner != me.name && !(req.force ?? false) { return refuse("${p} held by ${owner}") }
+    b.claims.insert(p.clone(), me.name.clone())
+    set_claim(mut b.db, p, .Some(me.name.clone()), stamp())?
+    let _ = bus_post(mut b, c, me.name, "all", "claim", "claimed ${p}", .None, .Some(me.clone()))?
+    Reply { ok: true }
+}
+
+priv fn bus_release(mut b: Bus, c: Ctx, req: Request, me: Me) -> Reply needs { Sys } fails { Error } {
+    let p = bus_need(req.path, "path")?
+    let mine = b.claims.contains(p.clone()) && (b.claims.get_str(p) ?? "") == me.name
+    if !mine && !(req.force ?? false) { return refuse("${p} not held by ${me.name}") }
+    b.claims.remove(p.clone())
+    set_claim(mut b.db, p, .None, stamp())?
+    let _ = bus_post(mut b, c, me.name, "all", "claim", "released ${p}", .None, .Some(me.clone()))?
+    Reply { ok: true }
+}
+
+// ---------------------------------------------------------------- runs
+
+/// Removes all but the newest `run_log_retention` run logs.
+priv fn bus_prune_runs(c: Ctx) needs { Sys } {
+    let keep = c.cfg.run_log_retention
+    if keep <= 0 { return }
+    let logs: Vec<(i64, str)> = []
+    for name in list(c.runs, ".log") {
+        if name.starts_with(".") { continue }
+        let path = join(c.runs, name)
+        let at = try { std.sys.Fs.stat(path)?.modified.ns } catch { _ => 0 }
+        logs.push((at, path))
+    }
+    logs.sort_by_key { x => x.0 }
+    if logs.len() <= keep.to_u64() { return }
+    for i in 0..(logs.len() - keep.to_u64()) { remove(logs[i].1) }
+}
+
+priv fn bus_save(mut b: Bus, r: Run) needs { Sys } {
+    try { save_run(mut b.db, r)? } catch { e => warn("trochia: ${e.text()}") }
+}
+
+priv fn bus_title(r: Run) -> str { bus_or(r.label, r.cmd ?? "") }
+
+priv fn bus_start(mut b: Bus, c: Ctx, req: Request, me: Me) -> Run needs { Sys } fails { Error } {
+    let cmd = bus_need(req.cmd, "cmd")?
+    let who = me.name.clone()
+    bus_prune_runs(c)
+    let rid = "r${random_hex(6)}"
+    let logp = join(c.runs, "${rid}.log")
+    let dir = bus_or(req.cwd, c.cfg.root)
+    let r = Run {
+        id: rid.clone(),
+        who: .Some(who.clone()),
+        cmd: .Some(cmd.clone()),
+        label: req.label.clone(),
+        cwd: .Some(dir.clone()),
+        start: .Some(stamp()),
+        log: .Some(logp.clone()),
+        client: me.client.clone(),
+        sid: me.sid.clone(),
+        agent_pid: me.agent_pid,
+    }
+    let vars: Vec<(str, str)> = [("BUS_ME", if who.is_empty() { "user" } else { who.clone() }), ("BUS_ROOT", c.cfg.root.clone()), ("BUS_STATE_DIR", c.state.clone()), ("BUS_RUN", rid.clone())]
+    let pane: Option<Pane> = if req.use_mux ?? false { start_run(c, r, vars.clone(), req.mux) } else { .None }
+    let to = bus_or(req.notify, who)
+    let short_block = ""
+    let watched = true
+    if pane is .Some(p) {
+        let block = p.id ?? ""
+        r.block = .Some(block.clone())
+        r.pid = p.pid
+        write_text(logp, "[trochia] run ${rid} is in rex block ${block} (rex focus ${block}); output is copied here when it exits\n")?
+        short_block = " (rex block ${short(r.block)})"
+        watched = bus_watch(mut b, rid, to, p)
+    } else {
+        let kid = Kid.start(["/bin/sh", "-c", cmd.clone()], dir, vars, logp, false)?
+        r.pid = .Some(Kid.pid(kid))
+        b.procs.push_linear(Proc { id: rid.clone(), kid: move kid, notify: to.clone(), out: std.bytes.Bytes.new() })
+    }
+    b.runs.push(r.clone())
+    bus_save(mut b, r)
+    let _ = bus_post(mut b, c, who, "all", "run-start", "[${rid}] ${bus_title(r)}${short_block}", .Some(rid.clone()), .Some(me.clone()))?
+    // With no watcher nothing else would report the end.
+    if !watched { bus_finish(mut b, c, rid, .None, to) }
+    r
+}
+
+priv fn bus_watch(mut b: Bus, rid: str, to: str, pane: Pane) -> bool needs { Sys } {
+    let argv = wait_argv(pane)
+    if argv.is_empty() { return false }
+    try {
+        let kid = Kid.start(argv, "", [], "", false)?
+        b.procs.push_linear(Proc { id: rid.clone(), kid: move kid, notify: to.clone(), pane: .Some(pane.clone()), out: std.bytes.Bytes.new() })
+        true
+    } catch { _ => false }
+}
+
+priv fn bus_run_at(b: Bus, id: str) -> Option<u64> {
+    for i in 0..b.runs.len() { if b.runs[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The last 1500 bytes of a file, "" when it cannot be read.
+priv fn bus_tail(path: str) -> str needs { Sys } {
+    try {
+        let data = std.sys.Fs.read(path)?
+        let len = data.len()
+        std.text.from_utf8_lossy(data.view_range(if len > 1500 { len - 1500 } else { 0 }, len))
+    } catch { _ => "" }
+}
+
+/// Records how a run ended and tells its owner and everyone.
+priv fn bus_finish(mut b: Bus, c: Ctx, id: str, code: Option<i64>, to: str) needs { Sys } {
+    let .Some(i) = bus_run_at(b, id) else { return }
+    b.runs[i].code = code
+    b.runs[i].ended = .Some(stamp())
+    let r = b.runs[i].clone()
+    bus_save(mut b, r)
+    let what = "[${id}] exit=${bus_num(code)} ${bus_title(r)}"
+    bus_tell(mut b, c, "bus", to, "run-exit", "${what}\n${bus_tail(r.log ?? "")}", .Some(id.clone()), .None)
+    if to != "all" {
+        bus_tell(mut b, c, "bus", "all", "run-exit", "${what} (owner ${r.who ?? "None"})", .Some(id.clone()), .None)
+    }
+}
+
+/// The exit code in the JSON of `rex wait`, which may follow other lines.
+priv fn bus_exit_code(text: str) -> Option<i64> {
+    let all = text.trim()
+    let last = ""
+    for line in all.split("\n") { if !line.trim().is_empty() { last = line.trim().clone() } }
+    for candidate in [all.clone(), last] {
+        try {
+            let v = std.json.Value.parse(candidate)?
+            if v.get_view("exit_code") is .Some(code) { return code.as_i64() }
+        } catch { _ => () }
+    }
+    .None
+}
+
+/// Collects ended runs, stops the ones that ignored Ctrl-C and posts due nudges.
+priv fn bus_tick(mut b: Bus, c: Ctx) needs { Sys } {
+    let i: u64 = 0
+    while i < b.procs.len() {
+        if b.procs[i].pane is .Some(_) {
+            let more = true
+            while more {
+                let before = b.procs[i].out.len()
+                let open = Kid.read(mut b.procs[i].kid, mut b.procs[i].out, 0)
+                more = open && b.procs[i].out.len() > before
+            }
+        }
+        let .Some(code) = Kid.poll(mut b.procs[i].kid) else {
+            i += 1
+            continue
+        }
+        let .Some(p) = b.procs.try_remove(i) else { break }
+        bus_ended(mut b, c, code, move p)
+    }
+    let now = mono_ms()
+    let h: u64 = 0
+    while h < b.hard.len() {
+        if b.hard[h].at > now {
+            h += 1
+            continue
+        }
+        if bus_run_at(b, b.hard[h].id) is .Some(r) {
+            if b.runs[r].code is .None && b.runs[r].pid is .Some(pid) { if pid > 0 { signal(pid, SIGTERM) } }
+        }
+        try { let _ = b.hard.remove(h)?; () } catch { _ => () }
+    }
+    let waiting: Vec<str> = []
+    for x in b.conns { if x.wait is .Some(w) { waiting.push(w.who.clone()) } }
+    let sessions = b.sessions.clone()
+    for text in Nudger.tick(mut b.nudger, c, sessions, waiting) { bus_note(mut b, c, "bus", "all", "status", text) }
+}
+
+priv fn bus_ended(mut b: Bus, c: Ctx, code: i64, move p: Proc) needs { Sys } {
+    let Proc { id, kid, notify, pane, out } = move p
+    // Drain what `rex wait` wrote just before it ended.
+    while pane is .Some(_) {
+        let before = out.len()
+        if !Kid.read(mut kid, mut out, 0) || out.len() == before { break }
+    }
+    Kid.end(move kid)
+    let .Some(block) = pane else {
+        bus_finish(mut b, c, id, .Some(code), notify)
+        return
+    }
+    let found = bus_exit_code(std.text.from_utf8_lossy(out.view_of()))
+    let text = capture(block, true) ?? "[trochia] capture of ${block.id ?? ""} failed\n"
+    if bus_run_at(b, id) is .Some(i) {
+        try { append_text(b.runs[i].log ?? "", text)? } catch { _ => () }
+    }
+    bus_finish(mut b, c, id, found, notify)
+}
+
+/// The newest 50 runs as a JSON array, live ones from memory.
+priv fn bus_list(mut b: Bus) -> std.json.Value needs { Sys } fails { Error } {
+    let rows: Vec<Run> = []
+    for r in list_runs(mut b.db, 50)? {
+        if bus_run_at(b, r.id) is .Some(i) { rows.push(b.runs[i].clone()) } else { rows.push(r.clone()) }
+    }
+    try { std.json.Value.parse(std.json.encode(rows))? } catch { e => fail .Failed { why: "${e}" } }
+}
+
+priv fn bus_kill(mut b: Bus, id: str) -> Reply needs { Sys } {
+    let .Some(i) = bus_run_at(b, id) else { return refuse("no live run ${id}") }
+    if b.runs[i].code is .Some(_) { return refuse("no live run ${id}") }
+    if b.runs[i].block is .Some(block) {
+        // A visible run: Ctrl-C in its block, SIGTERM after 5 s.
+        let _ = press_key(Pane { id: .Some(block.clone()) }, "ctrl+c")
+        b.hard.push(Hard { id: id.clone(), at: mono_ms() + 5000 })
+    } else if b.runs[i].pid is .Some(pid) {
+        signal_group(pid, SIGTERM)
+    }
+    Reply { ok: true }
+}
+
+// ---------------------------------------------------------------- spool
+
+/// Applies writes clients made while the daemon was unreachable: messages and cursor moves.
+priv fn bus_spool(mut b: Bus, c: Ctx) needs { Sys } {
+    for name in list(c.spool, ".json") {
+        if name.starts_with(".") { continue }
+        let path = join(c.spool, name)
+        let .Some(text) = read_text(path) else { continue }
+        // A file that is not JSON stays: its writer may not be done.
+        try {
+            let r = std.json.Value.parse(text)?
+            remove(path)
+            try { bus_spooled(mut b, c, r)? } catch { e => warn("trochia: ${e.text()}") }
+        } catch { _ => () }
+    }
+}
+
+priv fn bus_field(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(x) { x.as_str() } else { .None }
+}
+
+priv fn bus_spooled(mut b: Bus, c: Ctx, r: std.json.Value) needs { Sys } fails { Error } {
+    if bus_field(r, "op") == .Some("cursor") {
+        let .Some(who) = bus_field(r, "who") else { return }
+        let .Some(last) = r.get_view("last_id") else { return }
+        let id: Option<i64> = if last.as_i64() is .Some(n) { .Some(n) } else { try { .Some(std.num.parse_i64((last.as_str() ?? "").trim())?) } catch { _ => .None } }
+        if id is .Some(n) { set_cursor(mut b.db, who, n)? }
+        return
+    }
+    let meta = Me { name: "", client: bus_field(r, "client"), sid: bus_field(r, "sid") }
+    let _ = bus_post(mut b, c, bus_field(r, "from") ?? "", bus_field(r, "to") ?? "", bus_field(r, "kind") ?? "", bus_field(r, "body") ?? "", bus_field(r, "ref"), .Some(meta))?
+}

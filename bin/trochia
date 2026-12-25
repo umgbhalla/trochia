@@ -1,9 +1,28 @@
-#!/usr/bin/env python3
-"""Launcher: works from a checkout, from install.sh's copy, or as a Claude Code plugin bin/."""
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-from trochia.cli import main  # noqa: E402
-
-main()
+#!/bin/sh
+# Launcher for a checkout or the Claude Code plugin. Builds the binary once per source version.
+set -eu
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+root=$(cd "$(dirname "$self")/.." && pwd -P)
+key=$(cd "$root" && find package.blood package.lock src -type f | LC_ALL=C sort | xargs cat | cksum | tr ' ' '-')
+dir="${XDG_CACHE_HOME:-$HOME/.cache}/trochia/$key"
+if [ ! -x "$dir/trochia" ]; then
+  command -v blood >/dev/null 2>&1 || PATH="$PATH:$HOME/.blood/bin"
+  command -v blood >/dev/null 2>&1 || {
+    echo "trochia: Blood is needed to build trochia: https://github.com/anomalyco/blood#get-started" >&2
+    exit 1
+  }
+  mkdir -p "$dir"
+  tmp="$dir/build.$$"
+  trap 'rm -f "$tmp"' EXIT
+  echo "trochia: building (first run only)" >&2
+  (cd "$root" && blood pkg fetch && blood build trochia.main --release -o "$tmp") >"$dir/build.log" 2>&1 || {
+    cat "$dir/build.log" >&2
+    exit 1
+  }
+  mv -f "$tmp" "$dir/trochia"
+fi
+exec "$dir/trochia" "$@"

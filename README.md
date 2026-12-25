@@ -8,7 +8,7 @@ Run Claude Code in one terminal, Codex in another, opencode or pi in a third, an
 fourth: `trochia` lets them **chat**, **see who is live**, **claim files**, **run long builds in a shared
 background whose exit gets posted**, and **serialize git merges**, without stepping on each other.
 
-- The daemon and scriptable CLI use the Python 3.9+ standard library, a Unix socket and SQLite in WAL mode. The interactive board uses Blood.
+- One binary written in [Blood](https://github.com/anomalyco/blood) holds the CLI, the daemon and the interactive board. It uses a Unix socket and SQLite in WAL mode.
 - The repo keeps messages in `<repo>/.bus/` (git-ignored). No accounts or network service are required.
 - Works across git worktrees: every worktree of a repo talks to the same bus.
 - **No names to pass**: the daemon recognizes Claude Code, Codex, opencode and pi from their shell
@@ -53,10 +53,7 @@ Run `trochia` in your terminal to open the board. Use `trochia who` to list regi
 
 ## Interactive board
 
-Install [Blood](https://github.com/anomalyco/blood#get-started) for the TUI. Version 0.0.23 was tested.
-The first launch builds the bundled Blood sources into `~/.cache/trochia/board` or the corresponding
-`XDG_CACHE_HOME` location. Later launches reuse the binary until the sources change. The CLI and
-daemon can still run without Blood.
+Run `trochia` in a terminal.
 
 - Inside a Git checkout or linked worktree, `trochia` opens the shared project board. Outside Git it
   looks for an enclosing board. At home or without a match, it opens a picker without starting a
@@ -64,6 +61,14 @@ daemon can still run without Blood.
 - Press **b** to switch boards. The picker looks for existing boards in the current directory,
   home, `~/hub` and their immediate children, plus up to 50 recently opened paths stored in
   `$XDG_STATE_HOME/trochia/boards.json` (default `~/.local/state/trochia/boards.json`).
+- Panes 100 columns or wider show the message list beside the full selected message. Narrower panes
+  show two lines per message and open the selected one. Press Enter to read it in full.
+- Everything is clickable: messages, agents, channels, `#123` links, buttons and footer shortcuts. The
+  wheel scrolls and the divider drags. Turn the mouse off in settings to select text normally.
+- Settings (**,**) hold the theme, layout, sidebar, following, bus notices, ask alerts, mouse and split.
+  They are saved in `$XDG_STATE_HOME/trochia/board.json`.
+- Panes 129 columns or wider add a sidebar of agents, channels, results and open asks. An ask is open
+  until its recipient sends a message back to the asker.
 - **Everything** includes broadcasts and direct messages on this board. **All boards** or
   `trochia board --all` combines discovered projects read-only. The board shows the latest 300
   messages without advancing inbox cursors. Use `trochia hist -n N` for older history.
@@ -74,17 +79,23 @@ daemon can still run without Blood.
 |---|---|
 | Up / Down or j / k | Select a message |
 | Enter, then arrows or PgUp / PgDn | Read and scroll the full message |
-| Tab / Esc | Cycle recipient channels / reset filters or go back |
+| Tab / Shift+Tab / Esc | Next / previous recipient channel / reset filters or go back |
+| ← → while reading | Previous / next message |
+| s | Show or hide automatic bus notices (hidden by default) |
+| f | Follow the latest message on or off |
+| a / v | Cycle agents / cycle everything, open asks and results |
+| y | Copy the message |
+| Backspace | Return after following a `#123` link |
+| t / , | Next theme / settings |
 | g / G | Go to oldest loaded message / follow latest |
 | / | Search loaded text, names and kinds |
 | c / r | Compose or reply to the selected sender |
 | Tab while composing | Switch between recipient and body |
 | Enter / Ctrl+S while composing | Insert a newline / send |
+| Ctrl+K while composing | Change the message kind |
 | b / ? / q | Choose board / help / quit |
 
-The Blood program owns layout, navigation, search and the multiline editor. The Python host handles
-terminal I/O, local database reads and sends through the existing daemon. To run the tests, use
-`python3 -m unittest discover -s tests` and `cd board && blood test --engine native`.
+The board reads the database directly and sends through the daemon.
 
 ## Commands
 
@@ -181,9 +192,7 @@ Spooled messages are never verified and are shown with `?`.
 
 Everything is optional. Precedence: **CLI flags > environment > repo file > user file > defaults**.
 
-- Repo file: `<root>/.trochia.toml` (or `<root>/.trochia.json`). Python 3.11+ reads TOML with `tomllib`;
-  older Pythons use a built-in parser for the simple subset used here (strings, numbers, booleans,
-  one-line arrays, tables). Use `.trochia.json` if you need anything fancier on old Pythons.
+- Repo file: `<root>/.trochia.toml` (or `<root>/.trochia.json`).
 - User file: `$XDG_CONFIG_HOME/trochia/config.toml` (default `~/.config/trochia/config.toml`), or `config.json`.
 - Keys may sit at the top level or under a `[bus]` table.
 
@@ -217,7 +226,7 @@ Everything is optional. Precedence: **CLI flags > environment > repo file > user
 | `nudge_require_empty_prompt` | `BUS_NUDGE_REQUIRE_EMPTY_PROMPT` | `true` | skip unless the input line is recognizably empty |
 | `nudge_skip_focused` | `BUS_NUDGE_SKIP_FOCUSED` | `false` | skip the focused block of the active window |
 | `nudge_template` | `BUS_NUDGE_TEMPLATE` | see [Nudges](#nudges) | fields `{n} {me} {senders} {kinds}` |
-| `nudge_prompt_line`, `nudge_empty_prompt` | JSON object | Codex, Claude Code | per-client regexes (a TOML table needs Python 3.11+, or use JSON) |
+| `nudge_prompt_line`, `nudge_empty_prompt` | JSON object | Codex, Claude Code | per-client regexes |
 
 Daemon-side keys (`allow_impersonation`, `human_names`, `mux*`, `nudge*`) are read by the daemon when it starts.
 
@@ -323,22 +332,20 @@ Nothing to do: the first v0.3 daemon to start imports `log.jsonl`, `cursors/`, `
 All options install the `trochia` command. `bus` is an optional short alias: `install.sh` links
 it only when `command -v bus` finds nothing (or finds an older trochia); if another `bus` is on your
 PATH it prints a warning and skips it (`--force-alias` overrides, `--no-alias` never links it).
-uv/pipx installs only create `trochia`; add the alias yourself with
-`ln -s "$(command -v trochia)" ~/.local/bin/bus` if you want it.
+
+Installing builds from source, so [Blood](https://github.com/anomalyco/blood#get-started) 0.0.23 or newer must be
+present. The result is a single binary, `~/.local/bin/trochia`, that does not need Blood to run.
 
 | Method | Command |
 |---|---|
-| Script (uses `uv tool` if uv is present, else copies to `~/.local/share/trochia` and links `~/.local/bin/trochia`, plus the `bus` alias) | `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh \| sh` |
-| Script, without uv | `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh \| sh -s -- --no-uv` |
+| Script | `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh \| sh` |
 | Script, plus agent files | `... \| sh -s -- --codex --opencode --pi` (see below) |
 | Uninstall | `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh \| sh -s -- --uninstall` |
-| uv | `uv tool install git+https://github.com/umgbhalla/trochia` |
-| pipx | `pipx install git+https://github.com/umgbhalla/trochia` |
-| From a checkout | `./bin/trochia ...` (no install needed) |
+| From a checkout | `./install.sh --from .`, or `./bin/trochia ...` (builds into `~/.cache/trochia` on first use) |
 
-`install.sh` options: `--ref REF`, `--prefix DIR`, `--from LOCAL_CHECKOUT`, `--no-uv`, `--no-alias`,
-`--force-alias`, `--codex`, `--opencode`, `--pi`, `--no-cli`, `--uninstall` (env: `TROCHIA_REF`, `TROCHIA_PREFIX`, `TROCHIA_SRC`, `TROCHIA_NO_UV`).
-Re-running it upgrades in place. Everything it installs is local files; nothing phones home.
+`install.sh` options: `--ref REF`, `--prefix DIR`, `--from LOCAL_CHECKOUT`, `--no-alias`,
+`--force-alias`, `--codex`, `--opencode`, `--pi`, `--no-cli`, `--uninstall` (env: `TROCHIA_REF`, `TROCHIA_PREFIX`, `TROCHIA_SRC`).
+Re-running it upgrades in place and removes a Python version (0.6 or older). A running daemon keeps the old version until `trochia stop`. Everything it installs is local files; nothing phones home.
 
 ## Agent integration
 
@@ -357,7 +364,7 @@ PATH (install it with any method above).
 
 (or from a shell: `claude plugin marketplace add umgbhalla/trochia && claude plugin install trochia@trochia`).
 Adds the skill, a `/trochia:bus` command, and puts `trochia` on the Bash tool's PATH (from the
-plugin's `bin/`), so no separate CLI install is needed inside Claude Code.
+plugin's `bin/`, built with Blood on first use), so no separate CLI install is needed inside Claude Code.
 Skill only: `npx skills add umgbhalla/trochia -a claude-code` (add `-g` for `~/.claude/skills/`).
 
 ### Codex

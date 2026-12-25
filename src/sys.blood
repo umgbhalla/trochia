@@ -1,0 +1,267 @@
+namespace trochia
+
+/// Everything the program may touch. Write `needs { Sys }` on any function with side effects.
+pub bundle Sys = {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll,
+    std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.os.Libc, Posix,
+}
+
+pub extern service Posix {
+    fn getuid() -> u32 = "getuid";
+    fn killpg(group: i32, sig: i32) -> i32 fails { std.os.Errno } = "killpg";
+}
+
+pub const SIGINT: i32 = 2
+pub const SIGTERM: i32 = 15
+
+// ---------------------------------------------------------------- output
+
+/// Prints one line to stdout. A closed pipe is ignored.
+pub fn say(line: str) needs { Sys } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+/// Prints one line to stderr.
+pub fn warn(line: str) needs { Sys } { std.sys.Stdio.eprintln(line) }
+
+// ---------------------------------------------------------------- time
+
+pub fn epoch_ms() -> i64 needs { Sys } { std.sys.Clock.wall().ns / 1000000 }
+pub fn mono_ms() -> i64 needs { Sys } { (std.sys.Clock.now() / 1000000).to_i64() }
+pub fn sleep_ms(ms: i64) needs { Sys } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1000000 }) }
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Local time as `2026-12-26T08:15:00`, the `ts` format of every row.
+pub fn stamp() -> str needs { Sys } { stamp_of(std.sys.Clock.wall()) }
+
+pub fn stamp_of(t: std.time.Timestamp) -> str needs { Sys } {
+    let text = try { std.time.format_datetime_utc(std.time.local(t)?) } catch { _ => std.time.format_rfc3339(t) }
+    text[0..std.num.min(19, text.len())].clone()
+}
+
+// ---------------------------------------------------------------- environment
+
+/// A variable that is set and not empty.
+pub fn env(name: str) -> Option<str> needs { Sys } { std.sys.Env.var_non_empty(name) }
+pub fn home() -> str needs { Sys } { env("HOME") ?? "/" }
+pub fn uid() -> u32 needs { Sys } { Posix.getuid() }
+pub fn cwd() -> str needs { Sys } { std.sys.Fs.resolve(".") ?? "/" }
+
+// ---------------------------------------------------------------- paths and files
+
+pub fn join(base: str, child: str) -> str { std.path.join(base, child) }
+
+/// The last component of `path`, ignoring trailing slashes.
+pub fn base_name(path: str) -> str { std.path.file_name(path) ?? path }
+pub fn parent_of(path: str) -> str { std.path.parent(path) ?? "/" }
+
+/// Expands a leading `~` and makes `path` absolute without following links.
+pub fn absolute(path: str) -> str needs { Sys } {
+    let full = if path == "~" { home() } else if path.starts_with("~/") { join(home(), path[2..path.len()].clone()) } else { path.clone() }
+    if !full.starts_with("/") { full = join(cwd(), full) }
+    std.path.normalize(full)
+}
+
+pub fn exists(path: str) -> bool needs { Sys } { std.sys.Fs.exists(path) ?? false }
+pub fn is_dir(path: str) -> bool needs { Sys } { try { std.sys.Fs.stat(path)?.kind is .Dir } catch { _ => false } }
+/// The whole file as text; bad UTF-8 is replaced. `None` when it cannot be read.
+pub fn read_text(path: str) -> Option<str> needs { Sys } {
+    try { .Some(std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of())) } catch { _ => .None }
+}
+pub fn write_text(path: str, text: str) needs { Sys } fails { Error } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())? } catch { e => fail io(e) }
+}
+pub fn append_text(path: str, text: str) needs { Sys } fails { Error } {
+    try {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+    } catch { e => fail io(e) }
+}
+pub fn make_dirs(path: str) needs { Sys } fails { Error } {
+    try { std.sys.Fs.make_dir_all(path)? } catch { e => fail io(e) }
+}
+pub fn remove(path: str) needs { Sys } { std.sys.Fs.remove(path) ?? () }
+
+/// Names in `dir` that end with `suffix`, sorted. Empty when it cannot be listed.
+pub fn list(dir: str, suffix: str) -> Vec<str> needs { Sys } {
+    let out: Vec<str> = []
+    let found = std.sys.Fs.list(dir) ?? []
+    for e in found { if e.name.ends_with(suffix) { out.push(e.name.clone()) } }
+    out.sort()
+    out
+}
+
+/// A std I/O failure as ours.
+pub fn io(e: std.sys.IoError) -> Error { .Failed { why: "${e.path}: ${why(e)}" } }
+pub fn why(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "no such file or directory",
+        .Denied => "permission denied",
+        .Exists => "already exists",
+        .TimedOut => "timed out",
+        .BrokenPipe => "broken pipe",
+        .Other { code } => "error $code",
+        _ => "I/O error",
+    }
+}
+
+// ---------------------------------------------------------------- processes
+
+/// What a finished program said. `code` is -1 when it could not start, timed out or was killed.
+pub struct Ran {
+    pub code: i64
+    pub out: str
+    pub err: str
+}
+
+/// Runs `argv` to its end with no stdin. `cwd` "" means here; `timeout_ms` 0 means no limit.
+pub fn run(argv: Vec<str>, cwd: str, timeout_ms: u64) -> Ran needs { Sys } { feed(argv, cwd, "", timeout_ms) }
+
+/// The same with `input` on stdin.
+pub fn feed(argv: Vec<str>, cwd: str, input: str, timeout_ms: u64) -> Ran needs { Sys } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = if input.is_empty() { .Null } else { .Pipe }
+    try {
+        let child = std.sys.spawn_io(command(argv, cwd, [], timeout_ms), options)?
+        if !input.is_empty() {
+            child.write_all(std.bytes.of_str(input).view_of()) ?? ()
+            child.close_stdin()
+        }
+        let done = std.sys.IoChild.close(move child)?
+        Ran { code: code_of(done.status), out: done.stdout, err: done.stderr }
+    } catch { e => Ran { code: -1, out: "", err: why(e) } }
+}
+
+priv fn command(argv: Vec<str>, cwd: str, extra: Vec<(str, str)>, timeout_ms: u64) -> std.sys.Command needs { Sys } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = timeout_ms * 1000000
+    if !extra.is_empty() {
+        let all: Vec<str> = []
+        for v in std.sys.Env.vars() {
+            let hidden = false
+            for x in extra { if x.0 == v.0 { hidden = true } }
+            if !hidden { all.push("${v.0}=${v.1}") }
+        }
+        for x in extra { all.push("${x.0}=${x.1}") }
+        cmd.env = .Some(move all)
+    }
+    cmd
+}
+
+/// Exit code, or minus the signal number like Python's `returncode`.
+pub fn code_of(e: std.sys.Exit) -> i64 {
+    match e {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => 0 - number.to_i64(),
+        .Unknown => -1,
+    }
+}
+
+/// A program running beside the event loop, in its own session. Consume it with `end` or `release`.
+pub struct Kid {
+    priv io: std.sys.IoChild
+}
+
+/// Starts `argv` in a new session. `log` "" captures stdout for `Kid.read`; otherwise stdout and
+/// stderr go to that file (`append` or truncated). `extra` is added to the environment.
+pub fn Kid.start(argv: Vec<str>, cwd: str, extra: Vec<(str, str)>, log: str, append: bool) -> Kid needs { Sys } fails { Error } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.detached = true
+    if log.is_empty() { options.stderr = .Null } else {
+        options.stdout = .File { path: log.clone(), append: append }
+        options.stderr = .MergeStdout
+    }
+    try { Kid { io: std.sys.spawn_io(command(argv, cwd, extra, 0), options)? } } catch { e => fail io(e) }
+}
+pub fn Kid.pid(k: Kid) -> i64 { k.io.pid().to_i64() }
+
+/// The exit code once it has ended. Never waits.
+pub fn Kid.poll(mut k: Kid) -> Option<i64> {
+    try { if k.io.try_wait()? is .Some(e) { .Some(code_of(e)) } else { .None } } catch { _ => .Some(-1) }
+}
+
+/// Moves captured stdout that is ready into `into`, waiting at most `ms`. `false` at end of file.
+pub fn Kid.read(mut k: Kid, mut into: std.bytes.Bytes, ms: u64) -> bool {
+    try { k.io.read_stdout_within(mut into, ms * 1000000)? > 0 } catch { e => e.kind is .TimedOut }
+}
+
+/// Reaps an ended child, or kills one that still runs.
+pub fn Kid.end(move k: Kid) needs { Sys } {
+    let Kid { io } = move k
+    std.sys.IoChild.abort(move io)
+}
+
+/// Lets the child outlive this process.
+pub fn Kid.release(move k: Kid) needs { Sys } {
+    let Kid { io } = move k
+    match std.sys.IoChild.detach(move io) {
+        .Ok(_) => (),
+        .Err(e) => {
+            let std.sys.IoDetachError { child, .. } = move e
+            std.sys.IoChild.abort(move child)
+        }
+    }
+}
+
+/// Is `pid` a live process? One we may not signal still counts.
+pub fn alive(pid: i64) -> bool needs { Sys } {
+    if pid <= 0 { return false }
+    try { std.sys.Process.kill(pid.to_u64(), 0)?; true } catch { std.os.Errno { code } => code == std.os.EPERM }
+}
+pub fn signal(pid: i64, sig: i32) needs { Sys } { std.sys.Process.kill(pid.to_u64(), sig) ?? () }
+pub fn signal_group(pid: i64, sig: i32) needs { Sys } {
+    if pid > 1 { let _ = Posix.killpg(pid.to_i32(), sig) ?? 0 }
+}
+
+/// The full path of `name` on PATH.
+pub fn which(name: str) -> Option<str> needs { Sys } {
+    for dir in (env("PATH") ?? "/usr/bin:/bin").split(":") {
+        let p = join(dir, name)
+        let ok = try { let s = std.sys.Fs.stat(p)?; s.kind is .File && s.mode & 0o111 != 0 } catch { _ => false }
+        if ok { return .Some(p) }
+    }
+    .None
+}
+
+/// This program's own path, to start it again.
+pub fn own_path() -> str needs { Sys } { std.sys.Process.self_path() ?? "trochia" }
+
+// ---------------------------------------------------------------- sockets and ids
+
+pub struct Peer {
+    pub pid: i64
+    pub uid: u32
+}
+
+/// Who is at the other end of a connected Unix socket. `fd` stays open.
+pub fn peer(fd: i32) -> Option<Peer> needs { Sys } {
+    let f = std.os.from_raw(fd)
+    let got: Option<Peer> = try {
+        let p = std.sys.Unix.peer(f)?
+        let pid = if p.pid() is .Some(n) { n.to_i64() } else { mac_peer_pid(fd) }
+        if pid > 0 { .Some(Peer { pid: pid, uid: p.uid() }) } else { .None }
+    } catch { _ => .None }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+// macOS getsockopt(SOL_LOCAL, LOCAL_PEERPID).
+priv fn mac_peer_pid(fd: i32) -> i64 needs { Sys } {
+    let value = std.os.SockValue { bytes: [0u8; 128] }
+    let len = std.os.SockLen { len: 4 }
+    try {
+        let _ = std.os.Libc.getsockopt(fd, 0, 2, mut value, mut len)?
+        std.os.SockValue.load_u32_le(value, 0).to_i64()
+    } catch { std.os.Errno { .. } => 0 }
+}
+
+/// `n` random lowercase hex digits.
+pub fn random_hex(n: u64) -> str needs { Sys } {
+    let text = std.text.to_hex(std.sys.Random.bytes((n + 1) / 2) ?? [])
+    text[0..std.num.min(n, text.len())].clone()
+}
+pub fn sha1_hex(text: str) -> str { std.text.to_hex(std.crypto.sha1(std.bytes.of_str(text).view_of()).to_vec()) }
+pub fn md5_hex(text: str) -> str { std.text.to_hex(std.crypto.md5(std.bytes.of_str(text).view_of()).to_vec()) }

@@ -1,0 +1,384 @@
+namespace trochia
+
+/// A connected socket and the bytes read past the last line.
+priv struct ClientConn {
+    raw: i32
+    buf: std.bytes.Bytes
+}
+
+priv fn errno_text(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "[Errno 2] No such file or directory",
+        .Denied => "[Errno 13] Permission denied",
+        .Other { code } => if code == std.os.ECONNREFUSED { "[Errno $code] Connection refused" } else { "[Errno $code] socket error" },
+        _ => why(e),
+    }
+}
+
+priv fn ClientConn.open(path: str) -> ClientConn needs { Sys } fails { Error } {
+    try {
+        let fd = std.sys.Unix.connect(path)?
+        ClientConn { raw: std.os.into_raw(move fd), buf: std.bytes.Bytes.new() }
+    } catch { e => fail .Unreachable { why: errno_text(e) } }
+}
+
+priv fn ClientConn.close(move c: ClientConn) needs { Sys } {
+    std.sys.Net.close_quiet(std.os.from_raw(c.raw))
+}
+
+priv fn ClientConn.send(c: ClientConn, line: str) needs { Sys } fails { Error } {
+    let fd = std.os.from_raw(c.raw)
+    let sent: Option<str> = try {
+        std.sys.Net.send(fd, std.bytes.of_str("$line\n").view_of())?
+        .None
+    } catch { e => .Some(errno_text(e)) }
+    let _ = std.os.into_raw(move fd)
+    if sent is .Some(text) { fail .Unreachable { why: text.clone() } }
+}
+
+priv fn readable(raw: i32, ms: i64) -> bool needs { Sys } {
+    try {
+        let p = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut p) ?? () }
+        std.sys.Poll.register(mut p, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let ready: Vec<std.sys.PollEvent> = []
+        std.sys.Poll.wait(mut p, mut ready, .Some(ms.to_u64() * 1000000))? > 0
+    } catch { _ => false }
+}
+
+// The next line without its newline, or None at end of stream. `timeout_ms` 0 waits forever.
+priv fn ClientConn.line(mut c: ClientConn, timeout_ms: i64) -> Option<str> needs { Sys } fails { Error } {
+    let deadline = mono_ms() + timeout_ms
+    let seen = 0u64
+    loop {
+        let view = c.buf.view_of()
+        for i in seen..view.len() {
+            if view[i] == 10 {
+                let line = std.text.from_utf8_lossy(view[0..i])
+                c.buf.consume(i + 1)
+                return .Some(line)
+            }
+        }
+        seen = view.len()
+        if timeout_ms > 0 {
+            let left = deadline - mono_ms()
+            if left <= 0 || !readable(c.raw, left) { fail .Unreachable { why: "timed out" } }
+        }
+        let fd = std.os.from_raw(c.raw)
+        let failed = ""
+        let got = try { std.sys.Net.recv(fd, mut c.buf)? } catch { e => { failed = errno_text(e); 0u64 } }
+        let _ = std.os.into_raw(move fd)
+        if !failed.is_empty() { fail .Unreachable { why: failed } }
+        if got == 0 {
+            if c.buf.len() == 0 { return .None }
+            let rest = std.text.from_utf8_lossy(c.buf.view_of())
+            c.buf.truncate(0)
+            return .Some(rest)
+        }
+    }
+}
+
+pub fn sock_alive(c: Ctx) -> bool needs { Sys } {
+    try { ClientConn.open(c.sock)?.close(); true } catch { _ => false }
+}
+
+priv fn wait_alive(c: Ctx) -> bool needs { Sys } {
+    for _ in 0..50 {
+        sleep_ms(100)
+        if sock_alive(c) { return true }
+    }
+    false
+}
+
+/// Starts the daemon when its socket is dead and `autostart` allows it. `true` when it is up.
+pub fn autostart(c: Ctx) -> bool needs { Sys } {
+    if sock_alive(c) { return true }
+    if !c.cfg.autostart { return false }
+    try {
+        ensure_dirs(c)?
+        if c.cfg.mux_host_daemon && rex_on(c, .None) && serve_mux(c, true)? { return true }
+        let kid = Kid.start(daemon_argv(c, ["serve"]), c.cfg.root, [], c.dlog, true)?
+        kid.release()
+        wait_alive(c)
+    } catch { _ => false }
+}
+
+// Environment for blocks started without a shell: PATH plus this shell's BUS_* settings.
+priv fn mux_env() -> Vec<(str, str)> needs { Sys } {
+    let out: Vec<(str, str)> = []
+    for v in std.sys.Env.vars() {
+        if v.0.starts_with("BUS_") && v.0 != "BUS_ME" && v.0 != "BUS_RUN" { out.push((v.0.clone(), v.1.clone())) }
+    }
+    out.push(("PATH", env("PATH") ?? "/usr/bin:/bin"))
+    out
+}
+
+/// Opens the live stream in a Rex pane right of this one and returns its block id.
+pub fn split_tail(c: Ctx, n: i64) -> str needs { Sys } fails { Error } {
+    let anchor = env("REX_BLOCK") ?? ""
+    if which("rex") is .None || anchor.is_empty() { fail .Failed { why: "--split needs rex and a shell inside a Rex block" } }
+    let _ = autostart(c)
+    let placed = launch(Launch { argv: daemon_argv(c, ["tail", "-n", "$n"]), cwd: c.cfg.root.clone(), env: mux_env(),
+        label: "bus:tail", anchor: anchor, split: "right", ratio: 35, direct: true })
+    if placed is .Some(p) { p.block.clone() } else { "(failed)" }
+}
+
+priv fn mux_give_up(quiet: bool, text: str) -> bool fails { Error } {
+    if !quiet { fail .Failed { why: text.clone() } }
+    false
+}
+
+/// `trochia serve --rex`. Hosts the daemon in a labeled Rex window.
+pub fn serve_mux(c: Ctx, quiet: bool) -> bool needs { Sys } fails { Error } {
+    if which("rex") is .None { return mux_give_up(quiet, "rex not found on PATH")? }
+    if sock_alive(c) {
+        if !quiet { say("trochia already running at ${c.sock}") }
+        return true
+    }
+    ensure_dirs(c)?
+    let session = ensure_session(c.cfg.mux_daemon_session) ?? env("REX_BLOCK") ?? ""
+    let placed = launch(Launch { argv: daemon_argv(c, ["serve"]), cwd: c.cfg.root.clone(), env: mux_env(),
+        label: "bus:daemon", session: session, direct: true })
+    let .Some(p) = placed else { return mux_give_up(quiet, "rex run failed (is the Rex server running?)")? }
+    let name = "bus:${base_name(c.cfg.root)}"
+    rename_window(p.window, p.block, name)
+    if !(sock_alive(c) || wait_alive(c)) { return mux_give_up(quiet, "daemon did not come up in rex window ${p.window}")? }
+    if c.cfg.mux_tail {
+        let _ = launch(Launch { argv: daemon_argv(c, ["--no-autostart", "tail"]), cwd: c.cfg.root.clone(), env: mux_env(),
+            label: "bus:tail", anchor: p.block.clone(), split: "below", ratio: 30, direct: true })
+    }
+    if !quiet { say("trochia serving in rex window $name (${p.window}), block ${p.block}") }
+    true
+}
+
+/// Command that runs this binary with the current root and state, then `args`.
+pub fn daemon_argv(c: Ctx, args: Vec<str>) -> Vec<str> needs { Sys } {
+    let out: Vec<str> = [own_path(), "--root", c.cfg.root.clone(), "--state-dir", c.state.clone()]
+    for a in args { out.push(a.clone()) }
+    out
+}
+
+priv fn needs_identity(op: str) -> bool {
+    op == "send" || op == "read" || op == "wait" || op == "claim" || op == "release" || op == "run" || op == "stop" || op == "whoami" || op == "nudge"
+}
+
+priv fn request_line(c: Ctx, r: Request) -> str needs { Sys } {
+    if !needs_identity(r.op) { return std.json.encode(r) }
+    // The request is borrowed, so the hints are spliced into its encoded form.
+    let h = detect()
+    let hints = Request { op: r.op.clone(), me: c.cfg.me.clone(), rename: .Some(c.rename), client: h.client.clone(),
+        sid: h.sid.clone(), env: .Some(h.env.clone()), cwd: if r.cwd is .Some(_) { .None } else { .Some(cwd()) }, mux: own_pane(c) }
+    let head = std.json.encode(hints)
+    let body = std.json.encode(r)
+    let skip = std.json.encode(Request { op: r.op.clone() }).len() - 1
+    "${head[0..head.len() - 1]}${body[skip..body.len()]}"
+}
+
+/// Sends one request and returns the parsed reply. `timeout_ms` 0 waits forever.
+/// Identity hints are added for the ops that need them. Fails `Unreachable` when the socket is dead.
+pub fn call(c: Ctx, r: Request, timeout_ms: i64) -> Reply needs { Sys } fails { Error } {
+    parse_reply(call_raw(c, r, timeout_ms)?)?
+}
+
+pub fn parse_reply(line: str) -> Reply fails { Error } {
+    try { std.json.decode<Reply>(line)? } catch { _ => fail .Failed { why: "bad reply from daemon: $line" } }
+}
+
+/// The same, returning the reply line as text for `--json`.
+pub fn call_raw(c: Ctx, r: Request, timeout_ms: i64) -> str needs { Sys } fails { Error } {
+    let line = request_line(c, r)
+    let _ = autostart(c)
+    let conn = ClientConn.open(c.sock)?
+    let got: Result<Option<str>, Error> = try exchange(mut conn, line, timeout_ms)
+    conn.close()
+    match got {
+        .Ok(reply) => reply ?? std.json.encode(refuse("no response")),
+        .Err(e) => fail e.clone(),
+    }
+}
+
+priv fn exchange(mut conn: ClientConn, line: str, timeout_ms: i64) -> Option<str> needs { Sys } fails { Error } {
+    conn.send(line)?
+    conn.line(timeout_ms)?
+}
+
+/// Prints each message of the live stream until the daemon closes it.
+pub fn stream(c: Ctx, n: i64) needs { Sys } fails { Error } {
+    let _ = autostart(c)
+    let conn = ClientConn.open(c.sock)?
+    let done: Result<(), Error> = try print_stream(mut conn, n)
+    conn.close()
+    if done is .Err(e) { fail e.clone() }
+}
+
+priv fn print_stream(mut conn: ClientConn, n: i64) needs { Sys } fails { Error } {
+    conn.send(std.json.encode(Request { op: "sub", n: .Some(n) }))?
+    while conn.line(0)? is .Some(line) {
+        let m = try { std.json.decode<Message>(line)? } catch { _ => fail .Failed { why: "bad message from daemon: $line" } }
+        say(fmt(m))
+    }
+}
+
+/// Best local guess of this caller's name while the daemon is down.
+pub fn my_name(c: Ctx) -> str needs { Sys } {
+    if c.cfg.me is .Some(me) && !me.is_empty() { return me.clone() }
+    if detect().client is .Some(client) { return client.clone() }
+    if c.cfg.human_names.is_empty() { "user" } else { c.cfg.human_names[0].clone() }
+}
+
+@derive(std.Json)
+priv struct SpoolSend {
+    @std.Json(rename: "from") sender: str
+    to: str
+    kind: str
+    body: str
+    client: Option<str>
+    sid: Option<str>
+}
+
+@derive(std.Json)
+priv struct SpoolCursor {
+    op: str
+    who: str
+    last_id: i64
+}
+
+priv fn spool_write(c: Ctx, record: str) needs { Sys } fails { Error } {
+    ensure_dirs(c)?
+    let us = std.sys.Clock.wall().ns / 1000
+    let frac = "${1000000 + us % 1000000}"
+    write_text(join(c.spool, "${us / 1000000}.${frac[1..7]}-${random_hex(4)}.json"), record)?
+}
+
+/// Queues a message for the daemon to post later.
+pub fn spool_send(c: Ctx, to: str, kind: str, body: str) needs { Sys } fails { Error } {
+    let h = detect()
+    spool_write(c, std.json.encode(SpoolSend { sender: my_name(c), to: to.clone(), kind: kind.clone(), body: body.clone(),
+        client: h.client.clone(), sid: h.sid.clone() }))?
+}
+
+// Highest cursor move for `me` still waiting in the spool.
+priv fn spooled_cursor(c: Ctx, me: str) -> i64 needs { Sys } {
+    let best = 0i64
+    for name in list(c.spool, ".json") {
+        let .Some(text) = read_text(join(c.spool, name)) else { continue }
+        try {
+            let r = std.json.decode<SpoolCursor>(text)?
+            if r.op == "cursor" && r.who == me && r.last_id > best { best = r.last_id }
+        } catch { _ => () }
+    }
+    best
+}
+
+priv fn legacy_cursor(c: Ctx, me: str) -> i64 needs { Sys } {
+    let text = read_text(join(c.old_cursors, me)) ?? ""
+    try { std.text.parse_i64(text.trim())? } catch { _ => 0 }
+}
+
+priv fn db_unread(c: Ctx, me: str, include_self: bool) -> Vec<Message> needs { Sys } fails { Error } {
+    let db = open_ro(c.db)?
+    defer bsqlite.Database.close(move db)
+    let cursor = std.num.max(get_cursor(mut db, me)?, spooled_cursor(c, me))
+    unread(mut db, me, cursor, include_self)?
+}
+
+/// Unread messages without the daemon. The cursor move is spooled.
+pub fn file_read(c: Ctx, me: str, peek: bool, include_self: bool) -> Vec<Message> needs { Sys } fails { Error } {
+    let out: Vec<Message> = []
+    if exists(c.db) {
+        out = db_unread(c, me, include_self)?
+    } else {
+        let cursor = std.num.max(legacy_cursor(c, me), spooled_cursor(c, me))
+        for m in load_jsonl(c.old_log) {
+            if m.id > cursor && (include_self || m.sender != me) && (m.to == me || m.to == "all") { out.push(m.clone()) }
+        }
+    }
+    if !out.is_empty() && !peek {
+        spool_write(c, std.json.encode(SpoolCursor { op: "cursor", who: me.clone(), last_id: out[out.len() - 1].id }))?
+    }
+    out
+}
+
+priv fn db_hist(c: Ctx, q: Query) -> Vec<Message> needs { Sys } fails { Error } {
+    let db = open_ro(c.db)?
+    defer bsqlite.Database.close(move db)
+    hist(mut db, q)?
+}
+
+priv fn matches(m: Message, q: Query) -> bool {
+    if q.sender is .Some(s) && !s.is_empty() && m.sender != s { return false }
+    if q.to is .Some(t) && !t.is_empty() && m.to != t { return false }
+    if !q.kinds.is_empty() && !q.kinds.contains(m.kind) { return false }
+    std.text.lower(m.body).contains(std.text.lower(q.grep))
+}
+
+pub fn offline_hist(c: Ctx, q: Query) -> Vec<Message> needs { Sys } fails { Error } {
+    if exists(c.db) { return db_hist(c, q)? }
+    let found: Vec<Message> = []
+    for m in load_jsonl(c.old_log) { if matches(m, q) { found.push(m.clone()) } }
+    let len = found.len().to_i64()
+    let from = if q.n > 0 { std.num.max(0, len - q.n) } else { std.num.min(len, 0 - q.n) }
+    let out: Vec<Message> = []
+    for i in from.to_u64()..found.len() { out.push(found[i].clone()) }
+    out
+}
+
+/// Posts a message and returns the reply line; spools it and returns `None` when the daemon is unreachable.
+pub fn send(c: Ctx, to: str, kind: str, body: str, ref: Option<str>, quiet: bool) -> Option<str> needs { Sys } fails { Error } {
+    let request = Request { op: "send", to: .Some(to.clone()), kind: .Some(kind.clone()), body: .Some(body.clone()), ref: ref.clone() }
+    let raw = ""
+    let down = ""
+    try { raw = call_raw(c, request, 5000)? } catch {
+        Error.Unreachable { why } => down = why.clone(),
+        e => fail e.clone(),
+    }
+    if !down.is_empty() {
+        spool_send(c, to, kind, body)?
+        if !quiet { say("(spooled: socket unavailable: $down)") }
+        return .None
+    }
+    let reply = parse_reply(raw)?
+    if !reply.ok { fail .Failed { why: reply.error ?? "rejected" } }
+    if !quiet && reply.msg is .Some(m) { say(fmt(m)) }
+    .Some(raw)
+}
+
+// name(client:sid8), plus '?' when the sender was not verified and '!' when its env lied.
+priv fn msg_label(m: Message) -> str {
+    let tags: Vec<str> = []
+    if m.client is .Some(client) && !client.is_empty() && client != m.sender { tags.push(client.clone()) }
+    if m.sid is .Some(sid) && !sid.is_empty() { tags.push(sid[0..sid.floor_char_boundary(8)].clone()) }
+    let out = m.sender.clone()
+    if !tags.is_empty() { out.push("(${std.text.join(tags, ":")})") }
+    if m.verified is .Some(v) && !v { out.push("?") }
+    if m.flag is .Some(f) && !f.is_empty() { out.push("!") }
+    out
+}
+
+priv fn color_of(name: str) -> str {
+    if name == "bus" { return "90" }
+    let digits = md5_hex(name)
+    let rest = 0u64
+    for i in 0..digits.len() {
+        let d = digits.byte(i).to_u64()
+        let value = if d >= 97 { d - 87 } else { d - 48 }
+        rest = (rest * 16 + value) % 6
+    }
+    "${31 + rest}"
+}
+
+/// `#12 08:15:00 claude(sid)->all [chat] body`, colored on a terminal.
+pub fn fmt(m: Message) -> str needs { Sys } {
+    let time = if m.ts.len() > 11 { m.ts[11..m.ts.len()].clone() } else { "" }
+    let head = "#${m.id} $time ${msg_label(m)}->${m.to} [${m.kind}]"
+    if std.sys.Stdio.is_tty(1) && env("NO_COLOR") is .None { head = "\u{1b}[${color_of(m.sender)}m$head\u{1b}[0m" }
+    "$head ${m.body}"
+}
+
+/// Python's `repr` of a string, as the messages quote names.
+pub fn repr_str(s: str) -> str {
+    let q = if s.contains("'") && !s.contains("\"") { "\"" } else { "'" }
+    let inner = s.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    if q == "'" { inner = inner.replace("'", "\\'") }
+    "$q$inner$q"
+}

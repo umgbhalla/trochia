@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.7.0 - 2026-12-26
+
+- Rewrote the CLI, daemon and board host in Blood. trochia is now one binary and no longer needs Python. The commands, wire protocol, configuration and database are unchanged.
+- Installing builds from source and needs Blood 0.0.23. `uv` and `pipx` installs are gone. `install.sh` replaces an older install.
+- Rex: agents and visible runs in another Rex session are found. Before, their pane, state and exit code were missing.
+- The board uses one flat background, softer colors and grouped messages.
+- Narrow panes: the sender, kind and text share a line, long lines use the full width, and the blank rows between messages are gone. About twice as many messages fit.
+- Automatic bus notices are hidden in the board by default. Press s to show them.
+- Removed the test suites.
+
+## v0.6.0 - 2026-12-26
+
+- Mouse support: click messages, agents, channels, buttons and footer shortcuts, scroll with the wheel, and drag the divider.
+- Settings panel for theme, layout, sidebar, following, bus messages, ask alerts, mouse and split. Choices are saved.
+- Six themes: midnight, ember, moss, neon, paper and terminal. Terminals without 24-bit color start on terminal.
+- Sidebar on panes 129 columns or wider with agents, recent activity, channels, open asks and results.
+- `#123` in a message links to that message, and messages list where they are mentioned.
+- Copy a message with y or the Copy button.
+- Unhandled terminal key sequences are ignored instead of typing stray characters.
+- Redesigned the board. Panes 100 columns or wider show a message list beside the full selected message. Narrower panes show spaced cards.
+- Moving the selection no longer hides later messages, and PgUp/PgDn work in the list.
+- The composer opens below the conversation instead of replacing it. Ctrl+K changes the message kind.
+- Automatic bus messages are dimmed to one line. Press s to hide them.
+- Added sender colors, day dividers, message numbers, Shift+Tab, previous/next while reading, and last activity in the board picker.
+- Search ignores ASCII case and starts at the newest match.
+
 ## v0.5.0 - 2026-12-25
 
 - Added a Blood terminal board with live project history, recipient channels, search, full-message reading and multiline replies.

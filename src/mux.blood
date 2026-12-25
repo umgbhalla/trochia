@@ -1,0 +1,408 @@
+namespace trochia
+
+/// What a pane's program reports. `state`: idle done working blocked error foreign unknown.
+pub struct Status {
+    pub state: str = "unknown"
+    /// Epoch milliseconds of the last change; 0 when unknown.
+    pub since_ms: i64 = 0
+}
+
+/// Where and how to start a block.
+pub struct Launch {
+    pub argv: Vec<str>
+    pub cwd: str = ""
+    pub env: Vec<(str, str)> = []
+    pub label: str = ""
+    pub keep_open: bool = false
+    /// Start `argv` without a shell.
+    pub direct: bool = false
+    pub session: str = ""
+    /// Split this block in direction `split`, taking `ratio` percent. Empty opens a new window.
+    pub anchor: str = ""
+    pub split: str = ""
+    pub ratio: i64 = 0
+}
+
+pub struct Placed {
+    pub block: str
+    pub window: str = ""
+}
+
+/// Last eight characters of a block id, "-" for none.
+pub fn short(id: Option<str>) -> str {
+    let full = id ?? "-"
+    if full.is_empty() { return "-" }
+    let parts = full.split(":")
+    let last = parts[parts.len() - 1].clone()
+    let from = last.len()
+    let count = 0u64
+    while from > 0 && count < 8 {
+        from = std.text.char_start_before(last, from)
+        count += 1
+    }
+    last[from..last.len()].clone()
+}
+
+// ---------------------------------------------------------------- the rex CLI
+
+// The global flag goes first: a `run` command ends with "-- CMD". Rex looks for a block only in the
+// caller's own session unless `-s` names another, and a full block ID names its session.
+priv fn mux_argv(args: Vec<str>, server: Option<str>) -> Vec<str> needs { Sys } {
+    let out: Vec<str> = [which("rex") ?? "rex", "--autostart=false"]
+    for a in args { out.push(a.clone()) }
+    if server is .Some(s) {
+        if !s.is_empty() && s != (env("REX_SERVER") ?? "") {
+            out.push("-S")
+            out.push(s.clone())
+        }
+    }
+    out
+}
+
+priv fn mux_rex(args: Vec<str>, server: Option<str>, timeout_ms: u64) -> Option<Ran> needs { Sys } {
+    if which("rex") is .None { return .None }
+    let ran = run(mux_argv(args, server), "", timeout_ms)
+    if ran.code == -1 { .None } else { .Some(ran) }
+}
+
+// The JSON a command printed, else its first line's; `null` is a failure too.
+priv fn mux_json(args: Vec<str>, server: Option<str>, timeout_ms: u64) -> Option<std.json.Value> needs { Sys } {
+    let ran = mux_rex(args, server, timeout_ms)?
+    let text = ran.out.trim()
+    if text.is_empty() { return .None }
+    let value = mux_parse(text) ?? mux_parse(std.text.lines(text)[0])?
+    if value.is_null() { .None } else { .Some(value) }
+}
+
+priv fn mux_parse(text: str) -> Option<std.json.Value> {
+    try { .Some(std.json.Value.parse(text)?) } catch { _ => .None }
+}
+
+// The output of a command that succeeded.
+priv fn mux_text(args: Vec<str>, server: Option<str>) -> Option<str> needs { Sys } {
+    let ran = mux_rex(args, server, 5000)?
+    if ran.code == 0 { .Some(ran.out.clone()) } else { .None }
+}
+
+priv fn mux_str(v: std.json.Value, key: str) -> Option<str> { v.get_view(key)?.as_str() }
+priv fn mux_int(v: std.json.Value, key: str) -> Option<i64> { v.get_view(key)?.as_i64() }
+
+priv fn mux_items(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(list) {
+        if list is .List { items } { for i in 0..items.len() { out.push(items[i].clone()) } }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- identity
+
+/// Is Rex usable for this pane hint (daemon side), or for this process when `hint` is `None`?
+pub fn rex_on(c: Ctx, hint: Option<Pane>) -> bool needs { Sys } {
+    let mode = c.cfg.mux.lower()
+    if mode == "none" || which("rex") is .None { return false }
+    if mode == "rex" { return true }
+    if hint is .Some(p) { p.mux == "rex" } else { env("REX_BLOCK") is .Some(_) }
+}
+
+/// This process's own pane, when the configuration allows Rex.
+pub fn own_pane(c: Ctx) -> Option<Pane> needs { Sys } {
+    if !rex_on(c, .None) { return .None }
+    let block = env("REX_BLOCK")?
+    .Some(Pane { mux: "rex", id: .Some(block), server: env("REX_SERVER") })
+}
+
+priv fn mux_process(p: Pane) -> Option<std.json.Value> needs { Sys } {
+    let id = p.id.clone() ?? ""
+    if id.is_empty() { return .None }
+    mux_json(["block", "call", "-s", id.clone(), "-b", id, "process"], p.server, 5000)
+}
+
+/// Is `agent_pid` the program running in this pane?
+pub fn verify(p: Pane, agent_pid: i64) -> bool needs { Sys } {
+    if agent_pid == 0 { return false }
+    let .Some(found) = mux_process(p) else { return false }
+    for key in ["foreground", "child"] {
+        if found.get_view(key) is .Some(proc) {
+            if mux_int(proc, "pid") is .Some(pid) { if pid == agent_pid { return true } }
+        }
+    }
+    for a in mux_items(found, "ancestors") {
+        if mux_int(a, "pid") is .Some(pid) { if pid == agent_pid { return true } }
+    }
+    false
+}
+
+priv fn mux_checked(id: str, server: Option<str>, agent_pid: i64) -> Option<Pane> needs { Sys } {
+    let pane = Pane { mux: "rex", id: .Some(id.clone()), server: server.clone(), verified: true }
+    if verify(pane, agent_pid) { .Some(pane) } else { .None }
+}
+
+/// The verified pane of an agent: the hint if it checks out, else (`scan`) every block.
+pub fn locate(hint: Option<Pane>, agent_pid: i64, scan: bool) -> Option<Pane> needs { Sys } {
+    let server: Option<str> = .None
+    if hint is .Some(h) {
+        server = h.server.clone()
+        let id = h.id.clone() ?? ""
+        if !id.is_empty() {
+            if mux_checked(id, server.clone(), agent_pid) is .Some(pane) { return .Some(pane) }
+        }
+    }
+    if !scan { return .None }
+    let sessions = mux_json(["ls", "--json"], server, 5000)?
+    for s in mux_items(sessions, "sessions") {
+        let .Some(session) = mux_str(s, "session_id") else { continue }
+        let .Some(found) = mux_json(["block", "ls", "-s", session, "--json"], server, 5000) else { continue }
+        for b in mux_items(found, "blocks") {
+            let .Some(id) = mux_str(b, "block_id") else { continue }
+            if mux_checked(id, server.clone(), agent_pid) is .Some(pane) { return .Some(pane) }
+        }
+    }
+    .None
+}
+
+pub fn label_pane(p: Pane, text: str) -> bool needs { Sys } {
+    mux_text(["block", "rename", "-s", p.id.clone() ?? "", p.id.clone() ?? "", text.clone()], p.server) is .Some(_)
+}
+
+// ---------------------------------------------------------------- state
+
+/// Epoch milliseconds of an RFC 3339 timestamp with any number of fraction digits.
+pub fn parse_ts(s: str) -> Option<i64> {
+    try { .Some(std.time.parse_rfc3339(s)?.ns / 1000000) } catch { _ => .None }
+}
+
+priv fn mux_app(client: str) -> str { if client == "claude" { "claude-code" } else { client.clone() } }
+
+// The program's own status record is the one without an id.
+priv fn mux_is_root(record: std.json.Value) -> bool {
+    let .Some(id) = record.get_view("id") else { return true }
+    if id.is_null() { return true }
+    if id.as_str() is .Some(s) { return s.is_empty() }
+    if id.as_i64() is .Some(n) { return n == 0 }
+    false
+}
+
+/// The pane's program status, "foreign" when it belongs to another process or app.
+pub fn status(p: Pane, agent_pid: i64, client: str) -> Status needs { Sys } {
+    let .Some(found) = mux_json(["block", "call", "-s", p.id.clone() ?? "", "-b", p.id.clone() ?? "", "program_status"], p.server, 5000) else { return Status {} }
+    let records = mux_items(found, "records")
+    let root: Option<std.json.Value> = .None
+    let blocked = false
+    for r in records {
+        if root is .None && mux_is_root(r) { root = .Some(r.clone()) }
+        if (mux_str(r, "state") ?? "") == "blocked" { blocked = true }
+    }
+    let .Some(own) = root else { return Status {} }
+    let state = mux_str(own, "state") ?? ""
+    if state.is_empty() { state = "unknown" }
+    let since = parse_ts(mux_str(own, "updated_at") ?? "") ?? 0
+    let app = mux_str(own, "effective_app") ?? ""
+    if app.is_empty() { app = mux_str(own, "app") ?? "" }
+    let owner = if own.get_view("owner") is .Some(o) { mux_int(o, "pid") ?? 0 } else { 0 }
+    if blocked {
+        state = "blocked"
+    } else if agent_pid != 0 && owner != agent_pid {
+        state = "foreign"
+    } else if !client.is_empty() && app != mux_app(client) {
+        state = "foreign"
+    }
+    Status { state: state, since_ms: since }
+}
+
+pub fn capture(p: Pane, unwrap: bool) -> Option<str> needs { Sys } {
+    let args: Vec<str> = ["capture", "-s", p.id.clone() ?? "", "-b", p.id.clone() ?? "", "--trim"]
+    if unwrap { args.push("--unwrap") }
+    mux_text(args, p.server)
+}
+
+/// The last screen line matching `pattern`.
+pub fn prompt_line(p: Pane, pattern: str) -> Option<str> needs { Sys } {
+    let matcher = mux_regex(pattern)?
+    let screen = capture(p, false)?
+    let lines: Vec<str> = []
+    for line in std.text.lines(screen) {
+        let kept = mux_rstrip(line)
+        if !kept.is_empty() { lines.push(kept.clone()) }
+    }
+    let seen = 0u64
+    let i = lines.len()
+    while i > 0 && seen < 40 {
+        i -= 1
+        seen += 1
+        if regex.is_match(matcher, lines[i]) { return .Some(lines[i].clone()) }
+    }
+    .None
+}
+
+// Unicode whitespace too, as Python's rstrip does; `trim_end` only knows ASCII.
+priv fn mux_rstrip(line: str) -> str {
+    let end = line.len()
+    while end > 0 {
+        let at = std.text.char_start_before(line, end)
+        let c = std.text.decode_char(line, at).c
+        if !std.text.is_whitespace(c) && !"\u{a0}\u{2007}\u{202f}".contains(line[at..end]) { break }
+        end = at
+    }
+    line[0..end].clone()
+}
+
+// An empty or invalid pattern is no pattern. `ucp`: the input line may hold a no-break space.
+priv fn mux_regex(pattern: str) -> Option<regex.Matcher> {
+    if pattern.is_empty() { return .None }
+    try { .Some(regex.Matcher.compile(pattern, regex.CompileOptions { ucp: true })?) } catch { _ => .None }
+}
+
+/// Is this block the focused block of its session's active window?
+pub fn focused(p: Pane) -> bool needs { Sys } {
+    let id = p.id.clone() ?? ""
+    let .Some(found) = mux_json(["window", "ls", "-s", id.clone(), "--json"], p.server, 5000) else { return false }
+    let active = mux_str(found, "active_window_id")
+    for w in mux_items(found, "windows") {
+        if (mux_str(w, "window_id") ?? "") == (active ?? "") {
+            return (mux_str(w, "focused_block_id") ?? "") == id
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- input
+
+@derive(std.Json)
+priv struct MuxPasteText {
+    text: str
+}
+
+@derive(std.Json)
+priv struct MuxPasteEvent {
+    @std.Json(rename: "type") kind: str
+    payload: MuxPasteText
+}
+
+@derive(std.Json)
+priv struct MuxPaste {
+    block_id: str
+    event: MuxPasteEvent
+}
+
+/// Bracketed paste of `text` into the block; no Enter.
+pub fn paste(p: Pane, text: str) -> bool needs { Sys } {
+    let id = p.id.clone() ?? ""
+    let event = MuxPaste { block_id: id.clone(), event: MuxPasteEvent { kind: "paste", payload: MuxPasteText { text: text.clone() } } }
+    mux_json(["api", "call", "-s", id, "block.event", std.json.encode(event)], p.server, 5000) is .Some(_)
+}
+
+pub fn press_key(p: Pane, key: str) -> bool needs { Sys } {
+    mux_text(["send-key", "-s", p.id.clone() ?? "", "-b", p.id.clone() ?? "", key.clone()], p.server) is .Some(_)
+}
+
+// ---------------------------------------------------------------- hosting
+
+/// Session id for a label, created when missing. `None` for "".
+pub fn ensure_session(label: str) -> Option<str> needs { Sys } {
+    if label.is_empty() { return .None }
+    if mux_json(["ls", "--json"], .None, 5000) is .Some(found) {
+        for s in mux_items(found, "sessions") {
+            let id = mux_str(s, "session_id") ?? ""
+            if (mux_str(s, "label") ?? "") == label || id == label { return .Some(id) }
+        }
+    }
+    let made = if mux_json(["new", label.clone(), "--json"], .None, 5000) is .Some(v) { mux_str(v, "session_id") ?? "" } else { "" }
+    .Some(if made.is_empty() { label.clone() } else { made })
+}
+
+/// The focused block of the window with this label.
+pub fn window_block(label: str, session: str) -> Option<str> needs { Sys } {
+    let args: Vec<str> = ["window", "ls", "--json"]
+    if !session.is_empty() {
+        args.push("-s")
+        args.push(session.clone())
+    }
+    let found = mux_json(args, .None, 5000)?
+    for w in mux_items(found, "windows") {
+        if (mux_str(w, "label") ?? "") == label {
+            let block = mux_str(w, "focused_block_id")?
+            return if block.is_empty() { .None } else { .Some(block) }
+        }
+    }
+    .None
+}
+
+priv fn mux_flag(mut args: Vec<str>, flag: str, value: str) {
+    if value.is_empty() { return }
+    args.push(flag.clone())
+    args.push(value.clone())
+}
+
+pub fn launch(l: Launch) -> Option<Placed> needs { Sys } {
+    let args: Vec<str> = ["run", "--json", "--focus=false"]
+    mux_flag(mut args, "-c", l.cwd)
+    mux_flag(mut args, "--label", l.label)
+    mux_flag(mut args, "-s", if l.session.is_empty() { l.anchor } else { l.session })
+    mux_flag(mut args, "--split", l.split)
+    mux_flag(mut args, "-b", l.anchor)
+    if l.ratio != 0 { mux_flag(mut args, "--ratio", "${l.ratio}") }
+    for pair in l.env {
+        args.push("--env")
+        args.push("${pair.0}=${pair.1}")
+    }
+    if l.keep_open { args.push("--keep-open") }
+    if l.direct { args.push("--shell=none") }
+    args.push("--")
+    for a in l.argv { args.push(a.clone()) }
+    let found = mux_json(args, .None, 15000)?
+    let blocks = mux_items(found, "block_ids")
+    if blocks.is_empty() { return .None }
+    let block = blocks[0].as_str()?
+    .Some(Placed { block: block, window: mux_str(found, "window_id") ?? "" })
+}
+
+/// `block`: any block in the window, which names its session.
+pub fn rename_window(window: str, block: str, label: str) needs { Sys } {
+    let _ = mux_text(["window", "rename", "-s", block.clone(), window.clone(), label.clone()], .None)
+}
+
+pub fn child_pid(p: Pane) -> Option<i64> needs { Sys } {
+    let found = mux_process(p)?
+    mux_int(found.get_view("child")?, "pid")
+}
+
+/// Arguments of `rex wait` and `rex events`, for `Kid.start`.
+pub fn wait_argv(p: Pane) -> Vec<str> needs { Sys } { mux_argv(["wait", "-s", p.id.clone() ?? "", p.id.clone() ?? "", "--json"], p.server) }
+pub fn events_argv() -> Vec<str> needs { Sys } { mux_argv(["events", "--all", "--json"], .None) }
+
+priv fn mux_run_block(r: Run, env: Vec<(str, str)>, anchor: str, session: str) -> Option<Placed> needs { Sys } {
+    let cmd = r.cmd.clone() ?? ""
+    let title = r.label.clone() ?? ""
+    if title.is_empty() { title = cmd.clone() }
+    let cut = 0u64
+    let count = 0u64
+    while cut < title.len() && count < 40 {
+        cut += 1
+        while !std.text.is_char_boundary(title, cut) { cut += 1 }
+        count += 1
+    }
+    let split = if anchor.is_empty() { "" } else { "below" }
+    launch(Launch {
+        argv: ["/bin/sh", "-c", cmd], cwd: r.cwd.clone() ?? "", env: env.clone(), label: "bus:${r.id} ${title[0..cut]}",
+        keep_open: true, session: session.clone(), anchor: anchor.clone(), split: split,
+    })
+}
+
+/// Starts a shared run in a keep-open block of the `run_window` window. Sets `pid` on the pane.
+pub fn start_run(c: Ctx, r: Run, env: Vec<(str, str)>, hint: Option<Pane>) -> Option<Pane> needs { Sys } {
+    if which("rex") is .None { return .None }
+    let session = ensure_session(c.cfg.mux_daemon_session) ?? ""
+    if session.is_empty() { if hint is .Some(h) { session = h.id.clone() ?? "" } }
+    if session.is_empty() { session = trochia.env("REX_BLOCK") ?? "" }
+    let placed: Option<Placed> = .None
+    if window_block(c.cfg.run_window, session) is .Some(anchor) { placed = mux_run_block(r, env, anchor, "") }
+    if placed is .None {
+        placed = mux_run_block(r, env, "", session)
+        if placed is .Some(p) { if !p.window.is_empty() { rename_window(p.window, p.block, c.cfg.run_window) } }
+    }
+    let block = if placed is .Some(p) { p.block.clone() } else { return .None }
+    let pane = Pane { mux: "rex", id: .Some(block) }
+    pane.pid = child_pid(pane)
+    .Some(pane)
+}

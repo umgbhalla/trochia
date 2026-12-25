@@ -1,0 +1,376 @@
+namespace trochia
+
+/// Every setting, already merged. Same keys as `.trochia.toml`.
+@derive(std.Json)
+pub struct Config {
+    pub root: str = ""
+    pub state_dir: str = ".bus"
+    pub me: Option<str> = .None
+    pub main_branch: str = "main"
+    pub branch_pattern: str = "{name}/work"
+    pub kinds: Vec<str> = ["chat", "ask", "answer", "status", "goal", "verify", "claim", "merge", "run-start", "run-exit", "done"]
+    pub autostart: bool = true
+    pub run_log_retention: i64 = 50
+    pub merge_lock_timeout: i64 = 120
+    pub include_self: bool = false
+    pub allow_impersonation: bool = false
+    pub human_names: Vec<str> = ["user"]
+    pub mux: str = "auto"
+    pub mux_label: bool = false
+    pub mux_host_daemon: bool = false
+    pub mux_daemon_session: str = ""
+    pub mux_tail: bool = true
+    pub run_mode: str = "background"
+    pub run_window: str = "bus:runs"
+    pub nudge: str = "off"
+    pub nudge_kinds: Vec<str> = ["ask", "goal", "answer", "verify", "run-exit"]
+    pub nudge_broadcast: bool = false
+    pub nudge_min_interval: i64 = 120
+    pub nudge_max_per_hour: i64 = 10
+    pub nudge_settle_ms: i64 = 1500
+    pub nudge_require_empty_prompt: bool = true
+    pub nudge_skip_focused: bool = false
+    pub nudge_template: str = "trochia: {n} new message(s) for {me} from {senders} [{kinds}]. Run: trochia read"
+    /// Client name to regex. Defaults come from `default_prompt_line` and `default_empty_prompt`.
+    pub nudge_prompt_line: Map<str, str> = Map.new()
+    pub nudge_empty_prompt: Map<str, str> = Map.new()
+}
+
+/// The command line's part of the configuration. `None` means the flag was not given.
+pub struct Flags {
+    pub me: Option<str> = .None
+    pub root: Option<str> = .None
+    pub state_dir: Option<str> = .None
+    pub autostart: Option<bool> = .None
+    pub rename: bool = false
+}
+
+/// The configuration and every path derived from it. Passed to almost everything.
+pub struct Ctx {
+    pub cfg: Config
+    pub rename: bool
+    /// Absolute state directory, and what is in it.
+    pub state: str
+    pub db: str
+    pub runs: str
+    pub spool: str
+    pub lock: str
+    pub dlog: str
+    /// v0.2 leftovers: `log.jsonl` and `cursors/`.
+    pub old_log: str
+    pub old_cursors: str
+    /// `state/bus.sock`, or `/tmp/trochia-<uid>/<sha1(state)[:16]>.sock` when that is over 100 bytes.
+    pub sock: str
+    pub user_file: Option<str>
+    pub repo_file: Option<str>
+}
+
+/// Merges flags > BUS_* environment > repo file > user file > defaults.
+pub fn resolve(f: Flags) -> Ctx needs { Sys } fails { Error } {
+    let env_layer = config_env()
+    let user_path = config_user_path()
+    let user = config_load(user_path)?
+    let root = (f.root ?? "").clone()
+    if root.is_empty() { root = config_str(env_layer, "root") }
+    if root.is_empty() { root = config_str(user, "root") }
+    if root.is_empty() { root = git_main_root(cwd()) ?? cwd() }
+    root = absolute(root)
+    let repo_file = config_first(root, [".trochia.toml", ".trochia.json"])
+    let repo: Map<str, std.json.Value> = if repo_file is .Some(p) { config_load(p)? } else { Map.new() }
+
+    let merged = config_defaults()
+    config_layer(mut merged, user)?
+    config_layer(mut merged, repo)?
+    config_layer(mut merged, env_layer)?
+    config_layer(mut merged, config_flags(f))?
+    merged.insert("root", config_text(root))
+    let cfg = config_decode(mut merged)?
+
+    let sd = cfg.state_dir.clone()
+    if sd == "~" || sd.starts_with("~/") { sd = absolute(sd) }
+    let state = if sd.starts_with("/") { sd } else { join(root, sd) }
+    let sock = config_sock(state)?
+    let user_file: Option<str> = if exists(user_path) { .Some(user_path.clone()) } else { .None }
+    Ctx {
+        rename: f.rename,
+        db: join(state, "bus.db"),
+        runs: join(state, "runs"),
+        spool: join(state, "spool"),
+        lock: join(state, "merge.lock"),
+        dlog: join(state, "daemon.log"),
+        old_log: join(state, "log.jsonl"),
+        old_cursors: join(state, "cursors"),
+        state: state,
+        sock: sock,
+        user_file: user_file,
+        repo_file: repo_file,
+        cfg: cfg,
+    }
+}
+
+priv fn config_sock(state: str) -> str needs { Sys } fails { Error } {
+    let sock = join(state, "bus.sock")
+    if sock.len() <= 100 { return sock }
+    // AF_UNIX paths are limited to about 104 bytes on macOS.
+    let dir = "/tmp/trochia-${uid()}"
+    if !exists(dir) {
+        make_dirs(dir)?
+        config_private(dir)
+    }
+    join(dir, "${sha1_hex(state)[0..16]}.sock")
+}
+
+priv fn config_text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+priv fn config_str(layer: Map<str, std.json.Value>, key: str) -> str {
+    (layer.get_str(key) ?? .Null).as_str() ?? ""
+}
+
+priv fn config_defaults() -> Map<str, std.json.Value> {
+    let c = Config {}
+    c.nudge_prompt_line.insert("codex", "^›")
+    c.nudge_prompt_line.insert("claude", "^(❯|>)( |$$)")
+    c.nudge_empty_prompt.insert("codex", "^›\\s*(Ask Codex to do anything)?$$")
+    c.nudge_empty_prompt.insert("claude", "^(❯|>)\\s*$$")
+    let out: Map<str, std.json.Value> = Map.new()
+    let parsed = std.json.Value.parse(std.json.encode(c)) ?? .Null
+    for (k, v) in config_members(parsed) { out.insert(k.clone(), v.clone()) }
+    out
+}
+
+priv fn config_members(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { out.push((keys[i].clone(), values[i].clone())) }
+    }
+    out
+}
+
+priv fn config_user_path() -> str needs { Sys } {
+    let dir = join(env("XDG_CONFIG_HOME") ?? join(home(), ".config"), "trochia")
+    config_first(dir, ["config.toml", "config.json"]) ?? join(dir, "config.toml")
+}
+
+priv fn config_first(dir: str, names: [str]) -> Option<str> needs { Sys } {
+    for n in names {
+        let p = join(dir, n)
+        if exists(p) { return .Some(p) }
+    }
+    .None
+}
+
+/// One file's keys, with a [bus] table laid over the top level. Unreadable counts as empty.
+priv fn config_load(path: str) -> Map<str, std.json.Value> needs { Sys } fails { Error } {
+    let out: Map<str, std.json.Value> = Map.new()
+    let .Some(text) = read_text(path) else { return out }
+    let doc = config_parse(path, text)?
+    if !doc.is_object() { fail .Failed { why: "config: $path: not a table of settings" } }
+    for (k, v) in config_members(doc) { out.insert(k.clone(), v.clone()) }
+    let inner = (out.get_str("bus") ?? .Null).clone()
+    if inner.is_object() {
+        out.remove("bus")
+        for (k, v) in config_members(inner) { out.insert(k.clone(), v.clone()) }
+    }
+    out
+}
+
+priv fn config_parse(path: str, text: str) -> std.json.Value fails { Error } {
+    let json = if path.ends_with(".json") { text.clone() } else {
+        try { toml.encode_json(toml.parse(text)?, false) } catch { e => fail .Failed { why: "config: $path: ${e}" } }
+    }
+    try { std.json.Value.parse(json)? } catch { e => fail .Failed { why: "config: $path: ${e}" } }
+}
+
+priv fn config_env() -> Map<str, std.json.Value> needs { Sys } {
+    let out: Map<str, std.json.Value> = Map.new()
+    for (key, _) in config_defaults().entries() {
+        if env(config_var(key)) is .Some(v) { out.insert(key.clone(), config_text(v)) }
+    }
+    out
+}
+
+priv fn config_var(key: str) -> str { "BUS_${key.upper()}" }
+
+priv fn config_flags(f: Flags) -> Map<str, std.json.Value> {
+    let out: Map<str, std.json.Value> = Map.new()
+    if f.me is .Some(v) { out.insert("me", config_text(v)) }
+    if f.root is .Some(v) { out.insert("root", config_text(v)) }
+    if f.state_dir is .Some(v) { out.insert("state_dir", config_text(v)) }
+    if f.autostart is .Some(v) { out.insert("autostart", .Bool { value: v }) }
+    out
+}
+
+/// Lays one layer over `merged`, dropping unknown keys and coercing to each default's type.
+priv fn config_layer(mut merged: Map<str, std.json.Value>, layer: Map<str, std.json.Value>) fails { Error } {
+    let defaults = config_defaults()
+    for (key, value) in layer.entries() {
+        if !defaults.contains(key) || value.is_null() { continue }
+        let default = defaults.get_str(key) ?? .Null
+        merged.insert(key.clone(), config_coerce(key, value, default)?)
+    }
+}
+
+priv fn config_coerce(key: str, v: std.json.Value, default: std.json.Value) -> std.json.Value fails { Error } {
+    let text = v.as_str()
+    match default.kind() {
+        .Bool => {
+            if text is .Some(s) {
+                let word = s.trim().lower()
+                .Bool { value: word == "1" || word == "true" || word == "yes" || word == "on" }
+            } else { .Bool { value: config_truthy(v) } }
+        }
+        .Number => std.json.Value.from_i64(config_int(key, v)?),
+        .Array => {
+            let .Some(s) = text else { return v.clone() }
+            let items: Vec<str> = []
+            for part in s.split(",") { if !part.trim().is_empty() { items.push(part.trim().clone()) } }
+            std.json.Value.parse(std.json.encode(items)) ?? .Null
+        }
+        .Object => config_merge(key, v, default)?,
+        _ => if v.is_str() { v.clone() } else { config_text(v.encode()) },
+    }
+}
+
+priv fn config_truthy(v: std.json.Value) -> bool {
+    match v.kind() {
+        .Bool => v.as_bool() ?? false,
+        .Number => (v.as_f64() ?? 0.0) != 0.0,
+        .Str => !(v.as_str() ?? "").is_empty(),
+        _ => v.len() > 0,
+    }
+}
+
+priv fn config_int(key: str, v: std.json.Value) -> i64 fails { Error } {
+    if v.as_i64() is .Some(n) { return n }
+    if v.as_f64() is .Some(n) { return n.to_i64() }
+    if v.as_bool() is .Some(on) { return if on { 1 } else { 0 } }
+    try { std.text.parse_i64((v.as_str() ?? v.encode()).trim())? } catch {
+        _ => fail .Failed { why: "config: ${key} (${config_var(key)}) is not a whole number: ${v.encode()}" },
+    }
+}
+
+/// A user's table (or its JSON text) merges over the default one.
+priv fn config_merge(key: str, v: std.json.Value, default: std.json.Value) -> std.json.Value fails { Error } {
+    let given = if v.as_str() is .Some(s) {
+        try { std.json.Value.parse(s)? } catch { e => fail .Failed { why: "config: ${key}: ${e}" } }
+    } else { v.clone() }
+    if !given.is_object() { fail .Failed { why: "config: ${key} is not a table" } }
+    let out: Map<str, std.json.Value> = Map.new()
+    for (k, x) in config_members(default) { out.insert(k.clone(), x.clone()) }
+    for (k, x) in config_members(given) { out.insert(k.clone(), x.clone()) }
+    config_object(out)
+}
+
+priv fn config_object(members: Map<str, std.json.Value>) -> std.json.Value {
+    let o = std.json.object()
+    for (k, v) in members.entries() { o.push(k, v.clone()) }
+    std.json.ObjectBuilder.finish(move o)
+}
+
+priv fn config_decode(mut members: Map<str, std.json.Value>) -> Config fails { Error } {
+    if config_str(members, "me").is_empty() { members.remove("me") }
+    try { std.json.decode<Config>(config_object(members).encode())? } catch {
+        e => fail .Failed { why: "config: ${e}" },
+    }
+}
+
+/// Main checkout of the repo containing `dir`, shared by its worktrees.
+pub fn git_main_root(dir: str) -> Option<str> needs { Sys } {
+    let done = run(["git", "-C", dir.clone(), "rev-parse", "--git-common-dir"], "", 0)
+    if done.code != 0 { return .None }
+    let common = absolute(join(dir, done.out.trim()))
+    if base_name(common) == ".git" { .Some(parent_of(common)) } else { .Some(common) }
+}
+
+/// Creates the state, runs and spool directories.
+pub fn ensure_dirs(c: Ctx) needs { Sys } fails { Error } {
+    make_dirs(c.state)?
+    make_dirs(c.runs)?
+    make_dirs(c.spool)?
+}
+
+priv fn config_pretty(v: std.json.Value, indent: u64) -> str {
+    std.json.encode_pretty_with(v, std.json.PrettyOptions { indent: indent, escape_non_ascii: true })
+}
+
+priv fn config_path_value(p: Option<str>) -> std.json.Value {
+    if p is .Some(s) { config_text(s) } else { .Null }
+}
+
+/// What `trochia config` prints.
+pub fn config_json(c: Ctx) -> str {
+    let settings = std.json.Value.parse(std.json.encode(c.cfg)) ?? .Null
+    let out: Map<str, std.json.Value> = Map.new()
+    let names: Map<str, std.json.Value> = Map.new()
+    for (k, v) in config_members(settings) {
+        names.insert(k.clone(), config_text(config_var(k)))
+        out.insert(k.clone(), v.clone())
+    }
+    // An unset `me` is still listed.
+    let files: Map<str, std.json.Value> = Map.new()
+    files.insert("user", config_path_value(c.user_file))
+    files.insert("repo", config_path_value(c.repo_file))
+    out.insert("state", config_text(c.state))
+    out.insert("socket", config_text(c.sock))
+    out.insert("files", config_object(files))
+    out.insert("env", config_object(names))
+    config_pretty(config_object(out), 1)
+}
+
+/// The commented `.trochia.toml` that `trochia init --config` writes, and its JSON form.
+pub fn config_template(json: bool) -> str {
+    if json {
+        let all = config_defaults()
+        all.shift_remove("root")
+        all.shift_remove("me")
+        return "${config_pretty(config_object(all), 2)}\n"
+    }
+    let lines = [
+        "# trochia repo config. Precedence: CLI flags > BUS_* env > this file > ~/.config/trochia/config.toml",
+        "# Every key is optional; the values below are the defaults.",
+        "",
+        "# state_dir = \".bus\"               # runtime state (socket, log, runs); relative to the repo root",
+        "# me = \"reviewer\"                  # act as this name (unset: detected client name, e.g. claude, codex-2)",
+        "#                                  # (a repo-wide `me` applies to every agent here; prefer BUS_ME per agent)",
+        "# include_self = false             # read/wait also return my own messages",
+        "# allow_impersonation = false      # daemon accepts names bound to another live agent process",
+        "# human_names = [\"user\"]           # names reserved for callers with no agent process (humans)",
+        "# main_branch = \"main\"             # branch that `trochia merge` fast-forwards",
+        "# branch_pattern = \"{name}/work\"   # branch merged by `trochia merge NAME`",
+        "# kinds = [\"chat\", \"ask\", \"answer\", \"status\", \"goal\", \"verify\", \"claim\", \"merge\", \"run-start\", \"run-exit\", \"done\"]  # [] = any",
+        "# autostart = true                 # start the daemon in the background when a command needs it",
+        "# run_log_retention = 50           # keep the newest N run logs; 0 = keep all",
+        "# merge_lock_timeout = 120         # seconds to wait for the repo-wide merge lock",
+        "#",
+        "# Terminal multiplexer (Rex) integration; see README \"Rex\". All opt-in.",
+        "# mux = \"auto\"                     # auto | rex | none",
+        "# mux_label = false                # label verified agent panes \"bus:<name>\"",
+        "# mux_host_daemon = false          # autostart the daemon in a labeled Rex window",
+        "# mux_daemon_session = \"\"          # \"\" = caller's Rex session, else a session label (created if missing)",
+        "# mux_tail = true                  # hosted daemon gets a `trochia tail` pane",
+        "# run_mode = \"background\"          # background | mux (visible Rex blocks)",
+        "# run_window = \"bus:runs\"",
+        "# nudge = \"off\"                    # off | optin (`trochia nudge on` per agent) | all",
+        "# nudge_kinds = [\"ask\", \"goal\", \"answer\", \"verify\", \"run-exit\"]",
+        "# nudge_broadcast = false",
+        "# nudge_min_interval = 120",
+        "# nudge_max_per_hour = 10",
+        "# nudge_settle_ms = 1500",
+        "# nudge_require_empty_prompt = true",
+        "# nudge_skip_focused = false",
+    ]
+    let out = ""
+    for line in lines {
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+priv fn config_private(dir: str) needs { Sys } {
+    try {
+        let fd = std.sys.Fs.open(dir, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 0o700)?
+    } catch { _ => () }
+}

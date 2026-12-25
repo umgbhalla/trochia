@@ -1,0 +1,182 @@
+namespace trochia
+
+pub const VERSION: str = "0.7.0"
+pub const DISPLAY: str = "trochiá"
+
+/// Every expected failure. `Unreachable`: the daemon's socket cannot be used, so fall back to files.
+pub enum Error {
+    Failed { why: str }
+    Unreachable { why: str }
+}
+
+pub fn Error.text(e: Error) -> str { match e { .Failed { why } => why.clone(), .Unreachable { why } => why.clone() } }
+
+/// One bus message, as stored and as sent on the wire.
+@derive(std.Json, Eq)
+pub struct Message {
+    pub id: i64
+    pub ts: str
+    @std.Json(rename: "from") pub sender: str
+    pub to: str
+    pub kind: str
+    pub body: str = ""
+    @std.Json(omit_empty) pub ref: Option<str> = .None
+    @std.Json(omit_empty) pub client: Option<str> = .None
+    @std.Json(omit_empty) pub sid: Option<str> = .None
+    @std.Json(omit_empty) pub agent_pid: Option<i64> = .None
+    @std.Json(omit_empty) pub verified: Option<bool> = .None
+    @std.Json(omit_empty) pub flag: Option<str> = .None
+}
+
+/// A terminal pane. A client's hint fills `mux`, `id` and `server` only.
+@derive(std.Json, Eq)
+pub struct Pane {
+    pub mux: str = "rex"
+    @std.Json(omit_empty) pub id: Option<str> = .None
+    @std.Json(omit_empty) pub server: Option<str> = .None
+    pub verified: bool = false
+    @std.Json(omit_empty) pub label: Option<str> = .None
+    @std.Json(omit_empty) pub checked: Option<str> = .None
+    @std.Json(omit_empty) pub pid: Option<i64> = .None
+}
+
+/// Identity hints from a client's environment. The daemon verifies them.
+@derive(std.Json)
+pub struct Hints {
+    pub client: Option<str> = .None
+    pub sid: Option<str> = .None
+    /// Every agent whose variables are set, with its session id.
+    pub env: Map<str, Option<str>> = Map.new()
+}
+
+/// One request line. Unused fields stay unset.
+@derive(std.Json)
+pub struct Request {
+    pub op: str
+    @std.Json(omit_empty) pub me: Option<str> = .None
+    @std.Json(omit_empty) pub rename: Option<bool> = .None
+    @std.Json(omit_empty) pub client: Option<str> = .None
+    @std.Json(omit_empty) pub sid: Option<str> = .None
+    @std.Json(omit_empty) pub env: Option<Map<str, Option<str>>> = .None
+    @std.Json(omit_empty) pub cwd: Option<str> = .None
+    @std.Json(omit_empty) pub mux: Option<Pane> = .None
+    @std.Json(omit_empty) pub to: Option<str> = .None
+    @std.Json(omit_empty) pub kind: Option<str> = .None
+    @std.Json(omit_empty) pub body: Option<str> = .None
+    @std.Json(omit_empty) pub ref: Option<str> = .None
+    @std.Json(omit_empty) pub peek: Option<bool> = .None
+    @std.Json(omit_empty, rename: "self") pub include_self: Option<bool> = .None
+    @std.Json(omit_empty) pub timeout: Option<f64> = .None
+    @std.Json(omit_empty) pub kinds: Option<Vec<str>> = .None
+    @std.Json(omit_empty) pub n: Option<i64> = .None
+    @std.Json(omit_empty, rename: "from") pub sender: Option<str> = .None
+    @std.Json(omit_empty) pub grep: Option<str> = .None
+    @std.Json(omit_empty) pub path: Option<str> = .None
+    @std.Json(omit_empty) pub force: Option<bool> = .None
+    @std.Json(omit_empty) pub cmd: Option<str> = .None
+    @std.Json(omit_empty) pub label: Option<str> = .None
+    @std.Json(omit_empty) pub notify: Option<str> = .None
+    @std.Json(omit_empty) pub use_mux: Option<bool> = .None
+    @std.Json(omit_empty) pub id: Option<str> = .None
+    @std.Json(omit_empty) pub action: Option<str> = .None
+    @std.Json(omit_empty, rename: "for") pub target: Option<str> = .None
+}
+
+/// The identity the daemon assigned to a caller.
+@derive(std.Json)
+pub struct Me {
+    pub name: str
+    @std.Json(omit_empty) pub session_name: Option<str> = .None
+    pub client: Option<str> = .None
+    pub sid: Option<str> = .None
+    pub agent_pid: Option<i64> = .None
+    pub verified: bool = false
+    pub flag: Option<str> = .None
+}
+
+/// A live agent session (a row of `sessions`) or a human. The last four fields are only for `who`.
+@derive(std.Json)
+pub struct Session {
+    @std.Json(omit_empty) pub key: str = ""
+    pub name: str
+    pub client: Option<str> = .None
+    pub sid: Option<str> = .None
+    pub agent_pid: Option<i64> = .None
+    pub agent_start: Option<str> = .None
+    pub cwd: Option<str> = .None
+    pub first_seen: Option<str> = .None
+    pub last_seen: Option<str> = .None
+    pub pane: Option<Pane> = .None
+    pub nudge: Option<i64> = .None
+    pub live: bool = false
+    pub nudge_on: bool = false
+    @std.Json(omit_empty) pub pane_id: Option<str> = .None
+    @std.Json(omit_empty) pub state: Option<str> = .None
+}
+
+/// A shared background command (a row of `runs`).
+@derive(std.Json)
+pub struct Run {
+    pub id: str
+    pub who: Option<str> = .None
+    pub cmd: Option<str> = .None
+    pub label: Option<str> = .None
+    pub cwd: Option<str> = .None
+    pub pid: Option<i64> = .None
+    pub start: Option<str> = .None
+    @std.Json(rename: "end") pub ended: Option<str> = .None
+    pub code: Option<i64> = .None
+    pub log: Option<str> = .None
+    pub client: Option<str> = .None
+    pub sid: Option<str> = .None
+    pub agent_pid: Option<i64> = .None
+    pub block: Option<str> = .None
+}
+
+/// Rows brought in from v0.1/v0.2 files.
+@derive(std.Json)
+pub struct Imported {
+    pub messages: i64 = 0
+    pub cursors: i64 = 0
+    pub claims: i64 = 0
+    pub sessions: i64 = 0
+}
+
+/// One reply line. Only the fields an op answers with are set.
+@derive(std.Json)
+pub struct Reply {
+    pub ok: bool = false
+    @std.Json(omit_empty) pub error: Option<str> = .None
+    // send, read, wait, hist, whoami
+    @std.Json(omit_empty) pub msg: Option<Message> = .None
+    @std.Json(omit_empty) pub msgs: Option<Vec<Message>> = .None
+    @std.Json(omit_empty) pub me: Option<Me> = .None
+    @std.Json(omit_empty) pub timeout: Option<bool> = .None
+    @std.Json(omit_empty) pub offline: Option<bool> = .None
+    // who, claims, run, runs
+    @std.Json(omit_empty) pub sessions: Option<Vec<Session>> = .None
+    @std.Json(omit_empty) pub claims: Option<Map<str, str>> = .None
+    @std.Json(omit_empty) pub run: Option<Run> = .None
+    @std.Json(omit_empty) pub runs: Option<std.json.Value> = .None
+    // nudge
+    @std.Json(omit_empty) pub name: Option<str> = .None
+    @std.Json(omit_empty) pub optin: Option<bool> = .None
+    @std.Json(omit_empty) pub mode: Option<str> = .None
+    @std.Json(omit_empty) pub effective: Option<bool> = .None
+    @std.Json(omit_empty) pub pane: Option<str> = .None
+    @std.Json(omit_empty) pub state: Option<str> = .None
+    @std.Json(omit_empty) pub pending: Option<i64> = .None
+    // ping. `runs` above is the live run count here and the list for `runs`.
+    @std.Json(omit_empty) pub version: Option<str> = .None
+    @std.Json(omit_empty) pub pid: Option<i64> = .None
+    @std.Json(omit_empty) pub next_id: Option<i64> = .None
+    @std.Json(omit_empty) pub root: Option<str> = .None
+    @std.Json(omit_empty) pub sock: Option<str> = .None
+    @std.Json(omit_empty) pub db: Option<str> = .None
+    @std.Json(omit_empty) pub imported: Option<Imported> = .None
+    @std.Json(omit_empty) pub rex_block: Option<str> = .None
+    @std.Json(omit_empty) pub nudge: Option<str> = .None
+    @std.Json(omit_empty) pub pending_nudges: Option<Map<str, i64>> = .None
+}
+
+pub fn refuse(why: str) -> Reply { Reply { ok: false, error: .Some(why.clone()) } }

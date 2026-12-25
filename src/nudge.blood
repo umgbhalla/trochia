@@ -1,0 +1,487 @@
+namespace trochia
+
+/// One guarded delivery, handed to the hidden `trochia _nudge JSON` helper so the daemon never waits.
+@derive(std.Json)
+pub struct NudgeJob {
+    pub pane: Pane
+    pub agent_pid: i64
+    pub client: str
+    pub text: str
+}
+
+/// `result`: sent, pasted or skip. `retry_ms` is `None` when there is nothing to retry.
+@derive(std.Json)
+pub struct NudgeDone {
+    pub result: str
+    pub why: str
+    pub retry_ms: Option<i64> = .None
+}
+
+const NUDGE_RETRY_BUSY_MS: i64 = 60000
+const NUDGE_RETRY_PROMPT_MS: i64 = 30000
+
+/// The messages one notice will cover.
+struct NudgePending {
+    n: i64 = 0
+    senders: Vec<str> = []
+    kinds: Vec<str> = []
+}
+
+/// Epoch milliseconds of past nudges; `sent` holds those since the agent last read.
+struct NudgeHistory {
+    last: i64 = 0
+    hour: Vec<i64> = []
+    sent: Vec<i64> = []
+}
+
+struct NudgeHelper {
+    name: str
+    /// Messages covered; `open` while its pending notice can still grow.
+    n: i64
+    open: bool
+    kid: Kid
+    out: std.bytes.Bytes
+}
+
+struct NudgeEvents {
+    kid: Kid
+    buf: std.bytes.Bytes
+}
+
+/// Pending notices, rate limits and the helper processes. Owned by the daemon.
+pub struct Nudger {
+    pend: Map<str, NudgePending>
+    history: Map<str, NudgeHistory>
+    /// Name to the monotonic time of its next attempt.
+    due: Map<str, i64>
+    helpers: Vec<NudgeHelper>
+    /// At most one `rex events`, followed while `watching`.
+    events: Vec<NudgeEvents>
+    watching: bool = false
+    restart_at: i64 = 0
+    backoff_ms: i64 = 2000
+}
+
+pub fn Nudger.new() -> Nudger {
+    Nudger { pend: Map.new(), history: Map.new(), due: Map.new(), helpers: Vec.new_linear(), events: Vec.new_linear() }
+}
+
+priv fn Nudger.running(n: Nudger, name: str) -> bool {
+    for i in 0..n.helpers.len() { if n.helpers[i].name == name { return true } }
+    false
+}
+
+// Keeps whichever attempt comes first; a running one reschedules itself.
+priv fn Nudger.schedule(mut n: Nudger, name: str, at: i64) {
+    if n.running(name) { return }
+    if n.due.lookup_str(name) is .Some(old) { if old <= at { return } }
+    n.due.insert(name.clone(), at)
+}
+
+/// Queues a notice for each recipient of `m` that qualifies.
+pub fn Nudger.on_message(mut n: Nudger, c: Ctx, m: Message, sessions: Vec<Session>) needs { Sys } {
+    let mode = c.cfg.nudge.clone()
+    if mode.is_empty() || mode == "off" || !nudge_has(c.cfg.nudge_kinds, m.kind) { return }
+    let names: Vec<str> = []
+    if m.to == "all" {
+        if !c.cfg.nudge_broadcast { return }
+        for s in sessions { if !nudge_has(names, s.name) { names.push(s.name.clone()) } }
+    } else {
+        names.push(m.to.clone())
+    }
+    for name in names {
+        if name == m.sender && m.kind != "run-exit" { continue }
+        let p = n.pend.lookup_str(name) ?? NudgePending {}
+        p.n += 1
+        if !nudge_has(p.senders, m.sender) { p.senders.push(m.sender.clone()) }
+        if !nudge_has(p.kinds, m.kind) { p.kinds.push(m.kind.clone()) }
+        n.pend.insert(name.clone(), move p)
+        for i in 0..n.helpers.len() {
+            if n.helpers[i].name == name && n.helpers[i].open { n.helpers[i].n += 1 }
+        }
+        n.schedule(name, mono_ms())
+    }
+}
+
+priv fn nudge_has(v: Vec<str>, item: str) -> bool {
+    for x in v { if x == item { return true } }
+    false
+}
+
+/// `who` read its messages: drop its notice and forgive ignored ones.
+pub fn Nudger.seen(mut n: Nudger, who: str) {
+    n.drop(who)
+    if n.history.lookup_str(who) is .Some(old) {
+        let h = old
+        h.sent = []
+        n.history.insert(who.clone(), move h)
+    }
+}
+
+pub fn Nudger.drop(mut n: Nudger, who: str) {
+    let _ = n.pend.remove(who)
+    let _ = n.due.remove(who)
+    for i in 0..n.helpers.len() { if n.helpers[i].name == who { n.helpers[i].open = false } }
+}
+
+pub fn Nudger.pending(n: Nudger) -> Map<str, i64> {
+    let out: Map<str, i64> = Map.new()
+    for (name, p) in n.pend.entries() { out.insert(name.clone(), p.n) }
+    out
+}
+
+/// Is a nudge due, running or watched? The daemon then turns its loop at least every 100 ms.
+pub fn Nudger.busy(n: Nudger) -> bool { !n.due.is_empty() || !n.helpers.is_empty() || n.watching }
+
+/// Starts due notices and collects finished ones. Never waits. Returns "nudged ..." texts to post.
+/// `waiting`: names with an open `trochia wait`.
+pub fn Nudger.tick(mut n: Nudger, c: Ctx, sessions: Vec<Session>, waiting: Vec<str>) -> Vec<str> needs { Sys } {
+    let posts: Vec<str> = []
+    n.collect(mut posts)
+    n.follow(c, sessions)
+    let now = mono_ms()
+    let ready: Vec<str> = []
+    for (name, at) in n.due.entries() { if at <= now { ready.push(name.clone()) } }
+    for name in ready {
+        let _ = n.due.remove(name)
+        n.attempt(c, name, sessions, waiting)
+    }
+    posts
+}
+
+priv fn Nudger.attempt(mut n: Nudger, c: Ctx, name: str, sessions: Vec<Session>, waiting: Vec<str>) needs { Sys } {
+    let .Some(p) = n.pend.lookup_str(name) else { return }
+    let found: Option<u64> = .None
+    for i in 0..sessions.len() { if found is .None && sessions[i].name == name { found = .Some(i) } }
+    let .Some(at) = found else {
+        let _ = n.pend.remove(name)
+        return
+    }
+    let pane = sessions[at].pane.clone() ?? Pane {}
+    let client = sessions[at].client.clone()
+    // Not opted in or no verified pane: the agent reads on its own. An open `wait` already wakes it.
+    if !nudge_allowed(c, sessions[at]) || !pane.verified || pane.mux != "rex" || client is .None || nudge_has(waiting, name) {
+        let _ = n.pend.remove(name)
+        return
+    }
+    let now = epoch_ms()
+    let h = n.history.lookup_str(name) ?? NudgeHistory {}
+    let ignored = 0u64
+    for t in h.sent { if now - t > 300000 { ignored += 1 } }
+    if ignored >= 3 {
+        let _ = n.pend.remove(name)
+        say("nudge $name: stopped, last $ignored nudges ignored")
+        return
+    }
+    let factor: i64 = if ignored == 0 { 1 } else if ignored == 1 { 2 } else { 4 }
+    let gap = c.cfg.nudge_min_interval * 1000 * factor - (now - h.last)
+    let recent: Vec<i64> = []
+    for t in h.hour { if now - t < 3600000 { recent.push(t) } }
+    if recent.len().to_i64() >= c.cfg.nudge_max_per_hour {
+        gap = if recent.is_empty() { 3600000 } else { std.num.max(gap, recent[0] + 3600000 - now) }
+    }
+    h.hour = move recent
+    n.history.insert(name.clone(), move h)
+    if gap > 0 {
+        say("nudge $name: rate limited, next try in ${gap / 1000}s")
+        n.schedule(name, mono_ms() + gap)
+        return
+    }
+    let job = NudgeJob { pane: pane, agent_pid: sessions[at].agent_pid ?? 0, client: client ?? "", text: nudge_text(c, name, p) }
+    try {
+        let kid = Kid.start(daemon_argv(c, ["_nudge", std.json.encode(job)]), "", [], "", false)?
+        n.helpers.push_linear(NudgeHelper { name: name.clone(), n: p.n, open: true, kid: move kid, out: std.bytes.Bytes.new() })
+    } catch { e => {
+        say("nudge $name: skip (${e.text()})")
+        n.schedule(name, mono_ms() + NUDGE_RETRY_PROMPT_MS)
+    } }
+}
+
+// Moves what is ready into `into`; `false` at end of file.
+priv fn nudge_drain(mut kid: Kid, mut into: std.bytes.Bytes) -> bool {
+    for _ in 0..64 {
+        let before = into.len()
+        if !Kid.read(mut kid, mut into, 0) { return false }
+        if into.len() == before { break }
+    }
+    true
+}
+
+priv fn Nudger.collect(mut n: Nudger, mut posts: Vec<str>) needs { Sys } {
+    let i = 0u64
+    while i < n.helpers.len() {
+        let _ = nudge_drain(mut n.helpers[i].kid, mut n.helpers[i].out)
+        if Kid.poll(mut n.helpers[i].kid) is .None {
+            i += 1
+            continue
+        }
+        let _ = nudge_drain(mut n.helpers[i].kid, mut n.helpers[i].out)
+        if n.helpers.try_remove(i) is .Some(helper) {
+            let NudgeHelper { name, n: count, kid, out, .. } = move helper
+            Kid.end(move kid)
+            n.finish(name, count, std.text.from_utf8_lossy(out.view_of()), mut posts)
+        }
+    }
+}
+
+priv fn Nudger.finish(mut n: Nudger, name: str, count: i64, output: str, mut posts: Vec<str>) needs { Sys } {
+    let done: Option<NudgeDone> = try { .Some(std.json.decode<NudgeDone>(output.trim())?) } catch { _ => .None }
+    let .Some(d) = done else {
+        say("nudge $name: helper failed")
+        return
+    }
+    say("nudge $name: ${d.result} (${d.why})")
+    if d.result == "sent" || d.result == "pasted" {
+        let _ = n.pend.remove(name)
+        let now = epoch_ms()
+        let h = n.history.lookup_str(name) ?? NudgeHistory {}
+        h.last = now
+        h.hour.push(now)
+        h.sent.push(now)
+        n.history.insert(name.clone(), move h)
+        let note = if d.result == "sent" { "" } else { "; ${d.why}" }
+        posts.push("nudged $name ($count message(s)$note)")
+        return
+    }
+    let .Some(retry) = d.retry_ms else {
+        let _ = n.pend.remove(name)
+        return
+    }
+    // State changes arrive through the watcher; the timer is a fallback.
+    if !n.watching {
+        n.watching = true
+        n.restart_at = 0
+        n.backoff_ms = 2000
+    }
+    if n.pend.contains(name) { n.schedule(name, mono_ms() + retry) }
+}
+
+priv fn Nudger.end_events(mut n: Nudger) needs { Sys } {
+    while n.events.try_pop() is .Some(e) {
+        let NudgeEvents { kid, .. } = move e
+        Kid.end(move kid)
+    }
+}
+
+// Retries pending nudges when the program status of their pane changes. Restarts with backoff.
+priv fn Nudger.follow(mut n: Nudger, c: Ctx, sessions: Vec<Session>) needs { Sys } {
+    if !n.watching { return }
+    if n.pend.is_empty() {
+        n.end_events()
+        n.watching = false
+        return
+    }
+    if n.events.is_empty() {
+        if mono_ms() < n.restart_at { return }
+        try {
+            let kid = Kid.start(events_argv(), "", [], "", false)?
+            n.events.push_linear(NudgeEvents { kid: move kid, buf: std.bytes.Bytes.new() })
+        } catch { _ => n.watching = false }
+        return
+    }
+    let open = nudge_drain(mut n.events[0].kid, mut n.events[0].buf)
+    let data = n.events[0].buf.view_of()
+    let start = 0u64
+    let lines: Vec<str> = []
+    for i in 0..data.len {
+        if data[i] == 10u8 {
+            lines.push(std.text.from_utf8_lossy(data[start..i]))
+            start = i + 1
+        }
+    }
+    if start > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(data[start..data.len])
+        n.events[0].buf = move rest
+    }
+    for line in lines { n.on_event(c, line, sessions) }
+    if !open {
+        n.end_events()
+        n.restart_at = mono_ms() + n.backoff_ms
+        n.backoff_ms = std.num.min(n.backoff_ms * 2, 60000)
+    }
+}
+
+priv fn nudge_event_block(line: str) -> Option<str> {
+    try {
+        let v = std.json.Value.parse(line)?
+        v.get_view("payload")?.get_view("event")?.get_view("payload")?.get_view("block_id")?.as_str()
+    } catch { _ => .None }
+}
+
+priv fn Nudger.on_event(mut n: Nudger, c: Ctx, line: str, sessions: Vec<Session>) needs { Sys } {
+    if !line.contains("program_status_") { return }
+    let .Some(block) = nudge_event_block(line) else { return }
+    let names: Vec<str> = []
+    for s in sessions {
+        if n.pend.contains(s.name) && s.pane is .Some(p) {
+            if (p.id.clone() ?? "") == block { names.push(s.name.clone()) }
+        }
+    }
+    for name in names { n.schedule(name, mono_ms() + c.cfg.nudge_settle_ms + 200) }
+}
+
+/// Ends every helper process.
+pub fn Nudger.stop(move n: Nudger) needs { Sys } {
+    let Nudger { helpers, events, .. } = move n
+    Vec.drain_with(move helpers) { move helper =>
+        let NudgeHelper { kid, .. } = move helper
+        Kid.end(move kid)
+    }
+    Vec.drain_with(move events) { move e =>
+        let NudgeEvents { kid, .. } = move e
+        Kid.end(move kid)
+    }
+}
+
+/// Is this session opted in under the configured mode?
+pub fn nudge_allowed(c: Ctx, s: Session) -> bool {
+    c.cfg.nudge == "all" || (c.cfg.nudge == "optin" && (s.nudge ?? 0) != 0)
+}
+
+// ---------------------------------------------------------------- the notice
+
+// Names only reach a pane as word characters and `.@:+-`, 32 of them at most.
+priv fn nudge_safe(s: str) -> str {
+    let out = ""
+    let at = 0u64
+    let count = 0u64
+    while at < s.len() && count < 32 {
+        let next = at + 1
+        while !std.text.is_char_boundary(s, next) { next += 1 }
+        let ch = s[at..next]
+        let keep = std.text.is_alphanumeric(std.text.decode_char(s, at).c) || ch == "_" || ".@:+-".contains(ch)
+        out.push(if keep { ch } else { "_" })
+        at = next
+        count += 1
+    }
+    out
+}
+
+priv fn nudge_names(v: Vec<str>, max: u64) -> str {
+    let out = ""
+    for i in 0..std.num.min(max, v.len()) {
+        if i > 0 { out.push(",") }
+        out.push(nudge_safe(v[i]))
+    }
+    out
+}
+
+// `{key}` fields with `{{` and `}}` escapes. `None` for anything else.
+priv fn nudge_fill(template: str, values: Map<str, str>) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let b: [u8] = template
+    let i = 0u64
+    while i < b.len {
+        let c = b[i]
+        if (c == 123u8 || c == 125u8) && i + 1 < b.len && b[i + 1] == c {
+            out.push_bytes(b[i..i + 1])
+            i += 2
+        } else if c == 125u8 {
+            return .None
+        } else if c == 123u8 {
+            let end = i + 1
+            while end < b.len && b[end] != 125u8 { end += 1 }
+            if end == b.len { return .None }
+            let value = values.lookup_str(template[i + 1..end])?
+            out.push_bytes(std.bytes.of_str(value).view_of())
+            i = end + 1
+        } else {
+            out.push_bytes(b[i..i + 1])
+            i += 1
+        }
+    }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+// Built from a template and daemon-side names only, never a body.
+priv fn nudge_text(c: Ctx, name: str, p: NudgePending) -> str {
+    let values: Map<str, str> = Map.new()
+    values.insert("n", "${p.n}")
+    values.insert("me", nudge_safe(name))
+    values.insert("senders", nudge_names(p.senders, 5))
+    values.insert("kinds", nudge_names(p.kinds, 6))
+    let standard = Config {}.nudge_template
+    let template = if c.cfg.nudge_template.is_empty() { standard.clone() } else { c.cfg.nudge_template.clone() }
+    let text = nudge_fill(template, values) ?? nudge_fill(standard, values) ?? ""
+    // Each run of control characters becomes one space, so nothing can submit the line.
+    let clean = std.bytes.Bytes.new()
+    let b: [u8] = text
+    let gap = false
+    for i in 0..b.len {
+        if b[i] < 32u8 || b[i] == 127u8 {
+            if !gap { clean.push_bytes(std.bytes.of_str(" ").view_of()) }
+            gap = true
+        } else {
+            clean.push_bytes(b[i..i + 1])
+            gap = false
+        }
+    }
+    nudge_prefix(std.text.from_utf8_lossy(clean.view_of()).trim(), 200)
+}
+
+priv fn nudge_prefix(s: str, chars: u64) -> str {
+    let at = 0u64
+    let count = 0u64
+    while at < s.len() && count < chars {
+        at += 1
+        while !std.text.is_char_boundary(s, at) { at += 1 }
+        count += 1
+    }
+    s[0..at].clone()
+}
+
+// ---------------------------------------------------------------- delivery
+
+priv fn nudge_result(result: str, why: str, retry_ms: Option<i64>) -> str {
+    std.json.encode(NudgeDone { result: result.clone(), why: why.clone(), retry_ms: retry_ms })
+}
+
+priv fn nudge_idle(state: str) -> bool { state == "idle" || state == "done" }
+
+/// The body of `trochia _nudge JSON`: one delivery, waiting as needed. Returns NudgeDone as JSON.
+pub fn nudge_once(c: Ctx, job: str) -> str needs { Sys } {
+    let parsed: Option<NudgeJob> = try { .Some(std.json.decode<NudgeJob>(job)?) } catch { _ => .None }
+    let .Some(j) = parsed else { return nudge_result("skip", "bad job", .None) }
+    if !verify(j.pane, j.agent_pid) || (agent_of(j.agent_pid) ?? "") != j.client {
+        return nudge_result("skip", "pane no longer runs ${j.client} pid ${j.agent_pid}", .None)
+    }
+    let st = status(j.pane, j.agent_pid, j.client)
+    if !nudge_idle(st.state) { return nudge_result("skip", "state ${st.state}", .Some(NUDGE_RETRY_BUSY_MS)) }
+    let settle = c.cfg.nudge_settle_ms
+    let age = epoch_ms() - st.since_ms
+    if age < settle { return nudge_result("skip", "settling", .Some(settle - age + 100)) }
+    if c.cfg.nudge_skip_focused && focused(j.pane) {
+        return nudge_result("skip", "pane is focused", .Some(NUDGE_RETRY_PROMPT_MS))
+    }
+    let line_re = nudge_pattern(c.cfg.nudge_prompt_line, j.client)
+    if c.cfg.nudge_require_empty_prompt {
+        let empty_re = nudge_pattern(c.cfg.nudge_empty_prompt, j.client)
+        let .Some(input) = line_re else { return nudge_result("skip", "no empty-prompt pattern for ${j.client}", .None) }
+        let .Some(empty) = empty_re else { return nudge_result("skip", "no empty-prompt pattern for ${j.client}", .None) }
+        let clear = if prompt_line(j.pane, input) is .Some(line) { nudge_matches(empty, line) } else { false }
+        if !clear { return nudge_result("skip", "input line not empty", .Some(NUDGE_RETRY_PROMPT_MS)) }
+    }
+    if !paste(j.pane, j.text) { return nudge_result("skip", "paste failed", .Some(NUDGE_RETRY_PROMPT_MS)) }
+    sleep_ms(200)
+    let after = status(j.pane, j.agent_pid, j.client)
+    if !nudge_idle(after.state) {
+        return nudge_result("pasted", "state changed to ${after.state} after the paste; Enter not sent", .None)
+    }
+    if line_re is .Some(input) {
+        let seen = if prompt_line(j.pane, input) is .Some(line) { line.contains(nudge_prefix(j.text, 16)) } else { false }
+        if !seen { return nudge_result("pasted", "notice not seen in the input line; Enter not sent", .None) }
+    }
+    if !press_key(j.pane, "enter") { return nudge_result("pasted", "Enter failed", .None) }
+    nudge_result("sent", j.text, .None)
+}
+
+// The client's pattern when it is set and valid.
+priv fn nudge_pattern(patterns: Map<str, str>, client: str) -> Option<str> {
+    let p = patterns.lookup_str(client)?
+    if p.is_empty() || mux_regex(p) is .None { .None } else { .Some(p) }
+}
+
+priv fn nudge_matches(pattern: str, line: str) -> bool {
+    if mux_regex(pattern) is .Some(m) { regex.is_match(m, line) } else { false }
+}

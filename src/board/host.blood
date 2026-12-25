@@ -1,0 +1,349 @@
+namespace trochia.board
+
+const POLL_MS: i64 = 500
+const WAIT_MS: i64 = 150
+const HISTORY: u64 = 300
+
+/// Reads one board without moving anyone's inbox cursor, including while offline.
+priv struct Reader {
+    entry: Place
+    /// At most one connection; a database is linear.
+    db: Vec<bsqlite.Database>
+    last: Option<i64> = .None
+    messages: Vec<trochia.Message> = []
+}
+
+priv fn reader_close(mut r: Reader) needs { trochia.Sys } {
+    try { bsqlite.Database.close(move r.db.pop()?) } catch { _ => () }
+}
+
+priv fn reader_poll(mut r: Reader) -> bool needs { trochia.Sys } {
+    try {
+        if r.db.is_empty() {
+            let db = trochia.open_ro(trochia.join(r.entry.state, "bus.db"))?
+            r.db.push_linear(move db)
+            let _ = bsqlite.Database.exec(mut r.db[0], "PRAGMA busy_timeout=100")?
+        }
+        let latest = trochia.last_id(mut r.db[0])?
+        if r.last == .Some(latest) { return false }
+        r.messages = trochia.hist(mut r.db[0], trochia.Query { n: HISTORY.to_i64() })?
+        r.last = .Some(latest)
+        true
+    } catch { _ => {
+        reader_close(mut r)
+        false
+    } }
+}
+
+priv struct Board {
+    flags: trochia.Flags
+    kinds: Vec<str>
+    readers: Vec<Reader>
+    options: Vec<Place> = []
+    /// The open project's settings; `None` in the picker and the combined view.
+    current: Option<trochia.Ctx> = .None
+    label: str = ""
+    status: str = ""
+    notice: str = ""
+    opened: bool = false
+}
+
+priv fn board_close(mut b: Board) needs { trochia.Sys } {
+    while !b.readers.is_empty() {
+        try {
+            let Reader { db, .. } = move b.readers.pop()?
+            Vec.drain_with(move db) { move d => bsqlite.Database.close(move d) }
+        } catch { _ => () }
+    }
+}
+
+priv fn board_end(move b: Board) needs { trochia.Sys } {
+    board_close(mut b)
+    let Board { readers, .. } = move b
+    Vec.drain_with(move readers) { move r =>
+        let Reader { db, .. } = move r
+        Vec.drain_with(move db) { move d => bsqlite.Database.close(move d) }
+    }
+}
+
+priv fn board_add_reader(mut b: Board, entry: Place) {
+    b.readers.push_linear(Reader { entry: entry.clone(), db: Vec.new_linear() })
+}
+
+priv fn board_open(mut b: Board, index: u64) needs { trochia.Sys } fails { trochia.Error } {
+    board_close(mut b)
+    b.opened = true
+    b.notice = ""
+    if index == 0 || index > b.options.len() {
+        b.current = .None
+        for i in 0..b.options.len() { board_add_reader(mut b, b.options[i]) }
+        b.label = "All boards"
+    } else {
+        let entry = b.options[index - 1].clone()
+        let ctx = trochia.resolve(trochia.Flags {
+            me: b.flags.me.clone(), root: .Some(entry.root.clone()), state_dir: .Some(entry.state.clone()),
+            autostart: b.flags.autostart, rename: b.flags.rename,
+        })?
+        let _ = trochia.autostart(ctx)
+        b.kinds = ctx.cfg.kinds.clone()
+        b.current = .Some(move ctx)
+        b.label = entry.label.clone()
+        board_add_reader(mut b, entry)
+        remember(entry)
+    }
+    let _ = board_poll(mut b)
+}
+
+priv fn board_poll(mut b: Board) -> bool needs { trochia.Sys } {
+    let changed = false
+    for i in 0..b.readers.len() { if reader_poll(mut b.readers[i]) { changed = true } }
+    let old = b.status.clone()
+    if b.current is .Some(c) {
+        b.status = if trochia.exists(c.sock) { "live" } else { "offline" }
+    } else if !b.readers.is_empty() {
+        b.status = "${b.readers.len()} projects · read only"
+    }
+    changed || old != b.status
+}
+
+priv fn home_relative(path: str) -> str needs { trochia.Sys } {
+    let home = trochia.home()
+    if path.starts_with("$home/") { "~${path[home.len()..path.len()]}" } else { path.clone() }
+}
+
+/// How long ago a board's database last changed.
+priv fn age(state: str) -> str needs { trochia.Sys } {
+    let newest: Option<i64> = .None
+    for name in ["bus.db", "bus.db-wal"] {
+        try {
+            let ns = std.sys.Fs.stat(real(trochia.join(state, name)))?.modified.ns
+            newest = .Some(std.num.max(newest ?? ns, ns))
+        } catch { _ => () }
+    }
+    let .Some(at) = newest else { return "" }
+    let seconds = std.num.max(trochia.epoch_ms() - at / 1000000, 0) / 1000
+    if seconds >= 86400 { "${seconds / 86400}d ago" }
+    else if seconds >= 3600 { "${seconds / 3600}h ago" }
+    else if seconds >= 60 { "${seconds / 60}m ago" }
+    else { "now" }
+}
+
+priv fn board_choices(b: Board) -> Vec<str> needs { trochia.Sys } {
+    // Tab-separated columns: label, path, last activity.
+    let out: Vec<str> = []
+    if !b.options.is_empty() { out.push("All boards\tread only") }
+    for entry in b.options {
+        let label = entry.label.replace("\t", " ")
+        let path = home_relative(entry.root).replace("\t", " ")
+        out.push("$label\t$path\t${age(entry.state)}")
+    }
+    out
+}
+
+/// Names the day of an ISO timestamp for the board's date dividers.
+priv fn day_name(ts: str, today: std.time.Date) -> str {
+    let head = ts[0..ts.floor_char_boundary(std.num.min(10, ts.len()))].clone()
+    let day = try { std.time.parse_date(head)? } catch { _ => return head.clone() }
+    let ago = std.time.days_from_civil(today) - std.time.days_from_civil(day)
+    if ago == 0 { return "Today" }
+    if ago == 1 { return "Yesterday" }
+    let month = std.time.month_short(day.month)
+    let number = head[8..10]
+    if day.year == today.year { "${std.time.weekday_short(std.time.weekday(day))} $number $month" }
+    else { "$number $month ${day.year}" }
+}
+
+priv fn today() -> std.time.Date needs { trochia.Sys } {
+    let now = std.sys.Clock.wall()
+    try { std.time.local(now)?.date } catch { _ => std.time.utc(now).date }
+}
+
+priv fn row(m: trochia.Message, source: u64, board: str, now: std.time.Date) -> Message {
+    let from = m.ts.floor_char_boundary(std.num.min(11, m.ts.len()))
+    let to = m.ts.floor_char_boundary(std.num.min(16, m.ts.len()))
+    let flagged = !(m.flag ?? "").is_empty()
+    Message {
+        id: m.id.to_u64() * 65536 + source, sender: m.sender.clone(), to: m.to.clone(), board: board.clone(),
+        kind: m.kind.clone(), day: day_name(m.ts, now), time: m.ts[from..to].clone(), body: m.body.clone(),
+        mark: if flagged { "!" } else if m.verified == .Some(false) { "?" } else { "" },
+    }
+}
+
+priv fn board_history(b: Board) -> Vec<Message> needs { trochia.Sys } {
+    let now = today()
+    let out: Vec<Message> = []
+    if b.current is .Some(_) {
+        for m in b.readers[0].messages { out.push(row(m, 0, "", now)) }
+        return out
+    }
+    // (timestamp, reader, id, position): the order the combined view shows.
+    let items: Vec<(str, u64, i64, u64)> = []
+    for i in 0..b.readers.len() {
+        for j in 0..b.readers[i].messages.len() {
+            let m = b.readers[i].messages[j]
+            items.push((m.ts.clone(), i, m.id, j))
+        }
+    }
+    items.sort()
+    let first = if items.len() > HISTORY { items.len() - HISTORY } else { 0 }
+    for n in first..items.len() {
+        let i = items[n].1
+        out.push(row(b.readers[i].messages[items[n].3], i + 1, b.readers[i].entry.label, now))
+    }
+    out
+}
+
+/// Spaces and characters Python calls unprintable.
+priv fn unfit_in_name(c: u32) -> bool {
+    c <= 0x20 || (c >= 0x7f && c <= 0xa0) || c == 0xad || c == 0x1680 || (c >= 0x2000 && c <= 0x200f)
+        || (c >= 0x2028 && c <= 0x202f) || (c >= 0x205f && c <= 0x206f) || c == 0x3000
+        || (c >= 0xe000 && c <= 0xf8ff) || c == 0xfeff || (c >= 0xfff0 && c <= 0xfffb)
+}
+
+priv fn board_send(mut b: Board, r: Reply) -> str needs { trochia.Sys } {
+    let .Some(ctx) = b.current else { return "Choose a project before sending." }
+    let bad = r.target.is_empty()
+    for ch in r.target.chars() { if unfit_in_name(ch) { bad = true } }
+    if bad { return "Enter a recipient without spaces." }
+    if r.body.trim().is_empty() { return "Write a message first." }
+    if !b.kinds.is_empty() && !b.kinds.contains(r.kind) { return "This board does not allow that message kind." }
+    let _ = trochia.autostart(ctx)
+    let request = trochia.Request { op: "send", to: .Some(r.target.clone()), body: .Some(r.body.clone()), kind: .Some(r.kind.clone()) }
+    let result = try { trochia.call(ctx, request, 3000)? } catch {
+        e => return "Send unconfirmed. Check history before retrying. ${trochia.Error.text(e)}"
+    }
+    if !result.ok { return result.error ?? "Send failed" }
+    let _ = board_poll(mut b)
+    ""
+}
+
+priv fn prefs_file() -> str needs { trochia.Sys } { trochia.join(state_home(), "board.json") }
+
+priv fn load_prefs() -> Prefs needs { trochia.Sys } {
+    let prefs = Prefs {}
+    // Terminals without 24-bit color start on the 256-color theme.
+    let color = std.text.lower(trochia.env("COLORTERM") ?? "")
+    if color != "truecolor" && color != "24bit" { prefs.theme = "terminal" }
+    let .Some(text) = trochia.read_text(prefs_file()) else { return prefs }
+    let saved: Map<str, std.json.Value> = try { std.json.decode<Map<str, std.json.Value>>(text)? } catch { _ => Map.new() }
+    for (key, v) in saved.entries() {
+        if key == "theme" { if v.as_str() is .Some(s) { prefs.theme = s.clone() } }
+        else if key == "layout" { if v.as_str() is .Some(s) { prefs.layout = s.clone() } }
+        else if key == "sidebar" { if v.as_bool() is .Some(x) { prefs.sidebar = x } }
+        else if key == "notices" { if v.as_bool() is .Some(x) { prefs.notices = x } }
+        else if key == "alerts" { if v.as_bool() is .Some(x) { prefs.alerts = x } }
+        else if key == "mouse" { if v.as_bool() is .Some(x) { prefs.mouse = x } }
+        else if key == "split" { if v.as_i64() is .Some(n) { prefs.split = std.num.clamp(n, 30, 70).to_u64() } }
+    }
+    prefs
+}
+
+priv fn save_prefs(prefs: Prefs) needs { trochia.Sys } {
+    try {
+        make_state_home()?
+        trochia.write_text(prefs_file(), std.json.encode(prefs))?
+    } catch { _ => () }
+}
+
+priv fn interact(mut b: Board, mut term: Term) needs { trochia.Sys } fails { trochia.Error } {
+    let input = Input { key: if b.opened { "open" } else { "picker" } }
+    let size = Term.size(term)
+    let deadline: i64 = 0
+    let prefs = load_prefs()
+    let saved = std.json.encode(prefs)
+    let state = State {}
+    let history: Vec<Message> = []
+    Term.mouse(mut term, prefs.mouse)
+    while true {
+        if !input.key.is_empty() {
+            let loading = input.key == "open" || input.key == "refresh" || input.key == "sent"
+            let reply = dispatch(mut state, mut history, Event {
+                key: input.key.clone(), text: input.text.clone(), x: input.x, y: input.y, prefs: prefs.clone(),
+                cols: size.0, rows: size.1, label: b.label.clone(), read_only: b.current is .None,
+                status: b.status.clone(), notice: b.notice.clone(), boards: board_choices(b),
+                messages: if loading { board_history(b) } else { [] },
+            })
+            prefs = reply.prefs.clone()
+            Term.mouse(mut term, prefs.mouse)
+            // Dragging the divider sends many changes. Save once it settles.
+            let now_saved = std.json.encode(prefs)
+            if now_saved != saved && input.key != "drag" {
+                saved = move now_saved
+                save_prefs(prefs)
+            }
+            if reply.alert { Term.bell(mut term) }
+            if reply.action == "quit" { return }
+            if reply.action == "switch" {
+                board_open(mut b, reply.index)?
+                input = Input { key: "open" }
+                continue
+            }
+            if reply.action == "copy" {
+                Term.clipboard(mut term, reply.body)
+                b.notice = "Copied message"
+                input = Input { key: "redraw" }
+                continue
+            }
+            if reply.action == "send" {
+                b.notice = board_send(mut b, reply)
+                input = Input { key: if b.notice.is_empty() { "sent" } else { "redraw" } }
+                continue
+            }
+            Term.draw(mut term, reply.frame)
+        }
+        input = Input { key: "" }
+        if trochia.mono_ms() >= deadline {
+            deadline = trochia.mono_ms() + POLL_MS
+            if board_poll(mut b) {
+                input = Input { key: "refresh" }
+                continue
+            }
+        }
+        let now_size = Term.size(term)
+        if now_size.0 != size.0 || now_size.1 != size.1 {
+            size = now_size
+            input = Input { key: "redraw" }
+            continue
+        }
+        if Term.read(mut term, WAIT_MS) is .Some(got) {
+            b.notice = ""
+            input = got.clone()
+            input.text = input.text.replace("\r\n", "\n").replace("\r", "\n")
+        }
+    }
+}
+
+priv fn board_start(mut b: Board, c: trochia.Ctx, explicit: bool, all: bool) needs { trochia.Sys } fails { trochia.Error } {
+    if here(c, explicit) is .Some(selected) {
+        b.options.push(selected.clone())
+        for p in nearby() { if p.state != selected.state { b.options.push(p.clone()) } }
+        board_open(mut b, if all { 0 } else { 1 })?
+    } else {
+        b.options = nearby()
+        if all && !b.options.is_empty() { board_open(mut b, 0)? }
+    }
+}
+
+priv fn board_run(mut b: Board, c: trochia.Ctx, explicit: bool, all: bool) needs { trochia.Sys } fails { trochia.Error } {
+    board_start(mut b, c, explicit, all)?
+    let term = Term.open()?
+    let done = try interact(mut b, mut term)
+    Term.close(move term)
+    if done is .Err(e) { fail e }
+}
+
+/// `trochia` in a terminal: opens the board and runs it until the user quits.
+/// `explicit`: the root or state was chosen on the command line. `all`: start on every project.
+pub fn launch(c: trochia.Ctx, f: trochia.Flags, explicit: bool, all: bool) -> u8 needs { trochia.Sys } fails { trochia.Error } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        fail trochia.Error.Failed { why: "board needs a terminal. Use 'trochia hist' or 'trochia tail' for pipes." }
+    }
+    let flags = trochia.Flags {
+        me: f.me.clone(), root: f.root.clone(), state_dir: f.state_dir.clone(), autostart: f.autostart, rename: f.rename,
+    }
+    let b = Board { flags: move flags, kinds: c.cfg.kinds.clone(), readers: Vec.new_linear() }
+    let done = try board_run(mut b, c, explicit, all)
+    board_end(move b)
+    if done is .Err(e) { fail e }
+    0
+}

@@ -1,0 +1,14 @@
+/// trochiá: a local message bus and shared shell for coding agents. One binary: CLI, daemon and board.
+Package {
+    name: "trochia"
+    version: "0.7.0"
+    src: "src"
+    entry: "trochia.main"
+    toolchain: "0.0.23"
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "toml", source: .Blood, caps: [] }
+        Dep { name: "regex", source: .Blood, caps: [] }
+    ]
+    ffi: Ffi { symbols: ["getuid", "killpg"] }
+}

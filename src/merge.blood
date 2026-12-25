@@ -1,0 +1,135 @@
+namespace trochia
+
+pub struct MergeArgs {
+    pub name: str
+    pub what: str = ""
+    pub main: Option<str> = .None
+    pub branch: Option<str> = .None
+}
+
+// git's stdout and stderr in one stream, trimmed. `cwd` "" means here.
+priv fn merge_git(args: Vec<str>, cwd: str) -> Ran needs { Sys } {
+    let argv: Vec<str> = ["/bin/sh", "-c", "exec git \"$$@\" 2>&1", "git"]
+    for a in args { argv.push(a.clone()) }
+    let done = run(argv, cwd, 0)
+    Ran { code: done.code, out: done.out.trim().clone(), err: done.err.clone() }
+}
+
+priv fn merge_git_checked(args: Vec<str>, cwd: str) -> str needs { Sys } fails { Error } {
+    let done = merge_git(args, cwd)
+    if done.code != 0 { fail .Failed { why: "git ${std.text.join(args, " ")} failed:\n${done.out}" } }
+    done.out.clone()
+}
+
+/// `trochia merge NAME`: locked rebase on main, fast-forward merge, announce.
+pub fn merge(c: Ctx, a: MergeArgs) needs { Sys } fails { Error } {
+    let main = if a.main is .Some(m) && !m.is_empty() { m.clone() } else { c.cfg.main_branch.clone() }
+    let branch = if a.branch is .Some(b) { b.clone() } else { "" }
+    if branch.is_empty() { branch = c.cfg.branch_pattern.replace("{name}", a.name) }
+    let root = c.cfg.root.clone()
+    let cur = merge_git(["rev-parse", "--abbrev-ref", "HEAD"], "").out.clone()
+    if cur != branch {
+        fail .Failed { why: "current branch is ${repr_str(cur)}, expected ${repr_str(branch)} (run from ${a.name}'s worktree, or pass --branch)" }
+    }
+    if !merge_git(["status", "--porcelain", "--untracked-files=no"], "").out.is_empty() {
+        fail .Failed { why: "worktree has uncommitted changes; commit them first" }
+    }
+    let root_head = merge_git(["rev-parse", "--abbrev-ref", "HEAD"], root).out.clone()
+    if root_head != main {
+        fail .Failed { why: "main checkout $root is on ${repr_str(root_head)}, expected ${repr_str(main)}" }
+    }
+    make_dirs(c.state)?
+    merge_lock(c)?
+    defer merge_unlock(c)
+    merge_locked(c, a, main, branch)?
+}
+
+priv fn merge_lock(c: Ctx) needs { Sys } fails { Error } {
+    let deadline = mono_ms() + c.cfg.merge_lock_timeout * 1000
+    loop {
+        let taken = try { std.sys.Fs.create_dir(c.lock)?; false } catch {
+            e => if e.kind is .Exists { true } else { fail io(e) },
+        }
+        if !taken { return () }
+        if mono_ms() > deadline {
+            let holder = read_text(join(c.lock, "owner")) ?? "?"
+            fail .Failed { why: "merge lock held by ${holder.trim()} (${c.lock}); remove it if stale" }
+        }
+        sleep_ms(1000)
+    }
+}
+
+priv fn merge_unlock(c: Ctx) needs { Sys } {
+    remove(join(c.lock, "owner"))
+    std.sys.Fs.remove(c.lock) ?? ()
+}
+
+priv fn merge_announce(c: Ctx, text: str) needs { Sys } fails { Error } {
+    let _ = send(c, "all", "merge", text, .None, true)?
+}
+
+priv fn merge_locked(c: Ctx, a: MergeArgs, main: str, branch: str) needs { Sys } fails { Error } {
+    let root = c.cfg.root.clone()
+    write_text(join(c.lock, "owner"), "${a.name} ${std.sys.Process.pid()} ${stamp()}\n")?
+    merge_announce(c, "merging $branch: ${a.what}")?
+    let rebase = merge_git(["rebase", main.clone()], "")
+    if rebase.code != 0 {
+        merge_announce(c, "merge of $branch stopped: rebase on $main conflicted")?
+        fail .Failed { why: "git rebase $main failed:\n${rebase.out}\nresolve (git rebase --continue / --abort) and rerun `trochia merge ${a.name}`" }
+    }
+    say(rebase.out)
+    try { say(merge_git_checked(["merge", "--ff-only", branch.clone()], root)?) } catch {
+        e => {
+            merge_announce(c, "merge of $branch into $main failed (not fast-forward?)")?
+            fail e.clone()
+        }
+    }
+    let sha = merge_git_checked(["rev-parse", "--short", "HEAD"], root)?
+    merge_announce(c, "merged $branch -> $main @ $sha: ${a.what}. Others: git rebase $main")?
+    say("merged $branch -> $main @ $sha")
+}
+
+// The state directory relative to the root; None when it lies outside.
+priv fn init_relative(c: Ctx) -> Option<str> {
+    if c.state == c.cfg.root { return .Some(".") }
+    let prefix = if c.cfg.root.ends_with("/") { c.cfg.root.clone() } else { "${c.cfg.root}/" }
+    if !c.state.starts_with(prefix) { return .None }
+    let rel = c.state[prefix.len()..c.state.len()].clone()
+    if rel.starts_with("..") { .None } else { .Some(rel) }
+}
+
+priv fn init_ignore(c: Ctx, rel: str, mut done: Vec<str>) needs { Sys } fails { Error } {
+    let gi = join(c.cfg.root, ".gitignore")
+    let bare = rel.clone()
+    while bare.ends_with("/") { bare = bare[0..bare.len() - 1].clone() }
+    let entry = "/$bare/"
+    let text = read_text(gi) ?? ""
+    let lines: Vec<str> = []
+    for l in text.split("\n") { lines.push(l.trim().clone()) }
+    if text.is_empty() || text.ends_with("\n") { lines.truncate(lines.len() - 1) }
+    for l in lines {
+        if l == entry || l == "$bare/" || l == "/$bare" || l == bare { return () }
+    }
+    let gap = if !lines.is_empty() && !lines[lines.len() - 1].is_empty() { "\n" } else { "" }
+    append_text(gi, "$gap$entry\n")?
+    done.push("added $entry to $gi")
+}
+
+/// `trochia init`: state dir, .gitignore entry, optional config file (`config`: "", "toml" or "json").
+pub fn init(c: Ctx, config: str) needs { Sys } fails { Error } {
+    ensure_dirs(c)?
+    let done: Vec<str> = ["state dir ${c.state}"]
+    if init_relative(c) is .Some(rel) { init_ignore(c, rel, mut done)? }
+    if !config.is_empty() {
+        let json = config == "json"
+        let path = join(c.cfg.root, if json { ".trochia.json" } else { ".trochia.toml" })
+        if exists(path) {
+            done.push("$path exists, left alone")
+        } else {
+            write_text(path, config_template(json))?
+            done.push("wrote $path")
+        }
+    }
+    for d in done { say("trochia init: $d") }
+    say("next: trochia send all -k status 'hello'; trochia who; trochia wait   (identity is automatic)")
+}

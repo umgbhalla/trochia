@@ -1,0 +1,327 @@
+@derive(std.Json)
+pub struct Message {
+    pub id: u64
+    pub mark: str = ""
+    pub sender: str
+    pub to: str
+    pub kind: str
+    pub day: str = ""
+    pub time: str
+    pub body: str
+    pub board: str = ""
+}
+@derive(std.Json)
+pub struct Prefs {
+    pub theme: str = "midnight"
+    pub layout: str = "auto"
+    pub sidebar: bool = true
+    pub notices: bool = false
+    pub alerts: bool = false
+    pub mouse: bool = true
+    pub split: u64 = 44
+}
+// A clickable run of cells from the last frame.
+pub struct Hit {
+    pub x: u64
+    pub y: u64
+    pub w: u64
+    pub act: str
+    pub arg: str
+    pub n: u64
+}
+pub struct State {
+    pub prefs: Prefs = Prefs {}
+    pub hits: Vec<Hit> = []
+    pub agent: str = ""
+    pub view: str = ""
+    pub option: u64 = 0
+    pub back: u64 = 0
+    pub seen: u64 = 0
+    pub loose: bool = false
+    pub max_top: u64 = 0
+    pub rail: u64 = 0
+    pub reader_x: u64 = 0
+    pub dragging: bool = false
+    pub mode: str = "browse"
+    pub selected: u64 = 0
+    pub follow: bool = true
+    pub scroll: u64 = 0
+    pub top: u64 = 0
+    pub quiet: bool = false
+    pub channel: str = ""
+    pub query: str = ""
+    pub draft: str = ""
+    pub target: str = "all"
+    pub kind: str = "chat"
+    pub board_index: u64 = 0
+    pub edit_target: bool = false
+    pub cursor: u64 = 0
+}
+// ASCII case folding. Other scripts still match exactly.
+priv fn fold(s: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity<u8>(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    std.text.from_utf8(out) ?? s.clone()
+}
+pub fn is_result(m: Message) -> bool { m.kind == "done" || m.kind == "verify" || m.kind == "answer" }
+// An ask stays open until its recipient answers the sender later on the same board.
+pub fn unanswered(messages: Vec<Message>, i: u64) -> bool {
+    let ask = messages[i]
+    if ask.kind != "ask" { return false }
+    for j in (i + 1)..messages.len() {
+        let m = messages[j]
+        if m.sender == ask.sender || m.id % 65536 != ask.id % 65536 { continue }
+        if ask.to != "all" && m.sender != ask.to { continue }
+        if m.to == ask.sender || (m.kind == "answer" && m.to == "all") { return false }
+    }
+    true
+}
+pub fn theme_names() -> Vec<str> { ["midnight", "ember", "moss", "neon", "paper", "terminal"] }
+pub fn kind_names() -> Vec<str> { ["chat", "ask", "answer", "status", "goal", "verify", "done"] }
+priv fn cycle(names: Vec<str>, now: str, forward: bool) -> str {
+    let at: u64 = 0
+    for i in 0..names.len() { if names[i] == now { at = i } }
+    names[(at + (if forward { 1 } else { names.len() - 1 })) % names.len()].clone()
+}
+pub fn change(mut s: State, option: u64, forward: bool) {
+    if option == 0 { s.prefs.theme = cycle(theme_names(), s.prefs.theme, forward) }
+    else if option == 1 { s.prefs.layout = cycle(["auto", "split", "cards"], s.prefs.layout, forward) }
+    else if option == 2 { s.prefs.sidebar = !s.prefs.sidebar }
+    else if option == 3 { s.follow = !s.follow; s.loose = false }
+    else if option == 4 { s.quiet = !s.quiet; s.prefs.notices = !s.quiet }
+    else if option == 5 { s.prefs.alerts = !s.prefs.alerts }
+    else if option == 6 { s.prefs.mouse = !s.prefs.mouse }
+    else if option == 7 { s.prefs.split = if forward { if s.prefs.split >= 70 { 30 } else { std.num.min(s.prefs.split + 5, 70) } } else if s.prefs.split <= 30 { 70 } else { std.num.max(s.prefs.split - 5, 30) } }
+}
+priv fn show_all(mut s: State) { s.query = ""; s.channel = ""; s.agent = ""; s.view = ""; s.follow = true; s.loose = false }
+// Select a message by id, dropping filters only when they hide it.
+pub fn jump(mut s: State, messages: Vec<Message>, id: u64) {
+    for _ in 0..2 {
+        let ids = filtered(s, messages)
+        for i in 0..ids.len() {
+            if messages[ids[i]].id == id { s.selected = i; s.scroll = 0; s.follow = false; s.loose = false; return }
+        }
+        show_all(mut s)
+        s.follow = false
+    }
+}
+// Apply a click. Buttons that mirror a key are handled by the caller.
+pub fn press(mut s: State, h: Hit, messages: Vec<Message>) -> str {
+    let ids = filtered(s, messages)
+    if h.act == "message" && h.n < ids.len() {
+        if s.selected == h.n && s.mode == "browse" { s.mode = "detail"; s.follow = false }
+        else { s.selected = h.n; s.scroll = 0; s.follow = s.mode == "browse" && h.n + 1 == ids.len() }
+        if s.mode == "search" { s.mode = "browse" }
+        s.back = 0
+    }
+    else if h.act == "view" { if h.arg.is_empty() { show_all(mut s) } else { let next = if s.view == h.arg { "" } else { h.arg.clone() }; show_all(mut s); s.view = next } }
+    else if h.act == "channel" { s.channel = if s.channel == h.arg { "" } else { h.arg.clone() }; s.follow = true; s.loose = false }
+    else if h.act == "agent" { s.agent = if s.agent == h.arg { "" } else { h.arg.clone() }; s.follow = true; s.loose = false; if s.mode == "detail" { s.mode = "browse" } }
+    else if h.act == "follow" { s.follow = !s.follow; s.loose = false }
+    else if h.act == "mode" { s.mode = if s.mode == h.arg { "browse" } else { h.arg.clone() } }
+    else if h.act == "option" { s.option = h.n; change(mut s, h.n, true) }
+    else if h.act == "theme" { s.option = 0; s.prefs.theme = h.arg.clone() }
+    else if h.act == "kind" { s.kind = h.arg.clone() }
+    else if h.act == "to" { s.target = h.arg.clone(); s.edit_target = false }
+    else if h.act == "divider" { s.dragging = true }
+    else if h.act == "reply" && s.selected < ids.len() { begin_reply(mut s, messages[ids[s.selected]]) }
+    else if h.act == "copy" { return "copy" }
+    else if h.act == "back" { let id = s.back; s.back = 0; jump(mut s, messages, id) }
+    else if h.act == "ref" && s.selected < ids.len() { s.back = messages[ids[s.selected]].id; jump(mut s, messages, h.n) }
+    ""
+}
+pub fn wheel(mut s: State, down: bool, x: u64, count: u64, total: u64) {
+    if s.mode == "boards" {
+        if down { if s.board_index + 1 < count { s.board_index += 1 } } else if s.board_index > 0 { s.board_index -= 1 }
+    } else if (s.reader_x > 0 && x >= s.reader_x) || (s.reader_x == 0 && s.mode == "detail") {
+        s.scroll = if down { s.scroll + 3 } else if s.scroll > 3 { s.scroll - 3 } else { 0 }
+    } else if x >= s.rail && total > 0 {
+        if !down { s.top = if s.top > 3 { s.top - 3 } else { 0 }; s.loose = true; s.follow = false }
+        else if s.top + 3 >= s.max_top {
+            s.top = s.max_top
+            // Scrolling to the end resumes following unless a message is open.
+            if s.loose && s.mode == "browse" { s.loose = false; s.follow = true; s.selected = total - 1 }
+        } else { s.top += 3; s.loose = true }
+    }
+}
+pub fn filtered(s: State, messages: Vec<Message>) -> Vec<u64> {
+    let result: Vec<u64> = []
+    let query = fold(s.query)
+    for i in 0..messages.len() {
+        let m = messages[i]
+        if !s.channel.is_empty() && m.to != s.channel { continue }
+        if s.quiet && m.sender == "bus" && m.kind != "run-exit" { continue }
+        if !s.agent.is_empty() && m.sender != s.agent { continue }
+        if s.view == "asks" && !unanswered(messages, i) { continue }
+        if s.view == "results" && !is_result(m) { continue }
+        if query.is_empty() || fold(m.body).contains(query) || fold(m.sender).contains(query) || fold(m.to).contains(query) || fold(m.kind).contains(query) || fold(m.board).contains(query) { result.push(i) }
+    }
+    result
+}
+priv fn erase_last(value: str) -> str {
+    if value.is_empty() { return "" }
+    let end = value.floor_char_boundary(value.len() - 1)
+    value[0..end].clone()
+}
+priv fn next_kind(kind: str) -> str {
+    cycle(kind_names(), kind, true)
+}
+priv fn begin_reply(mut s: State, m: Message) {
+    s.mode = "compose"
+    s.kind = if m.kind == "ask" { "answer" } else { "chat" }
+    s.target = m.sender.clone()
+    s.edit_target = false
+    s.cursor = s.draft.len()
+    // New arrivals must not replace the message being answered.
+    s.follow = false
+}
+pub fn update(mut s: State, key: str, text: str, messages: Vec<Message>, count: u64) -> str {
+    if key == "ctrl+c" { return "quit" }
+    if s.mode == "compose" {
+        if key == "esc" { s.mode = "browse" }
+        else if key == "tab" { s.edit_target = !s.edit_target }
+        else if key == "ctrl+s" { return "send" }
+        else if key == "ctrl+k" { s.kind = next_kind(s.kind) }
+        else if key == "enter" && s.edit_target { s.edit_target = false }
+        else if key == "backspace" {
+            if s.edit_target { s.target = erase_last(s.target) }
+            else if s.cursor > 0 {
+                let before = s.draft.floor_char_boundary(s.cursor - 1)
+                let next = s.draft[0..before].clone()
+                next.push(s.draft[s.cursor..s.draft.len()])
+                s.draft = next
+                s.cursor = before
+            }
+        }
+        else if key == "left" && !s.edit_target { if s.cursor > 0 { s.cursor = s.draft.floor_char_boundary(s.cursor - 1) } }
+        else if key == "right" && !s.edit_target { if s.cursor < s.draft.len() { s.cursor += 1; while s.cursor < s.draft.len() && !s.draft.is_char_boundary(s.cursor) { s.cursor += 1 } } }
+        else if key == "enter" && !s.edit_target {
+            let next = s.draft[0..s.cursor].clone()
+            next.push("\n")
+            next.push(s.draft[s.cursor..s.draft.len()])
+            s.draft = next
+            s.cursor += 1
+        }
+        else if key == "text" {
+            if s.edit_target { s.target.push(text) }
+            else {
+                let next = s.draft[0..s.cursor].clone()
+                next.push(text)
+                next.push(s.draft[s.cursor..s.draft.len()])
+                s.draft = next
+                s.cursor += text.len()
+            }
+        }
+        return ""
+    }
+    if s.mode == "search" {
+        if key == "esc" { s.query = ""; s.mode = "browse"; s.follow = true; return "" }
+        else if key == "enter" { s.mode = "browse" }
+        else if key == "backspace" { s.query = erase_last(s.query) }
+        else if key == "text" { s.query.push(text) }
+        // Start from the newest match.
+        s.follow = true
+        return ""
+    }
+    if s.mode == "settings" {
+        if key == "esc" || (key == "text" && (text == "," || text == "q")) { s.mode = "browse" }
+        else if key == "up" || (key == "text" && text == "k") { if s.option > 0 { s.option -= 1 } }
+        else if key == "down" || (key == "text" && text == "j") { if s.option < 7 { s.option += 1 } }
+        else if key == "left" { change(mut s, s.option, false) }
+        else if key == "right" || key == "enter" || (key == "text" && text == " ") { change(mut s, s.option, true) }
+        return ""
+    }
+    if key == "text" && text == "t" && s.mode != "boards" { change(mut s, 0, true); return "" }
+    if key == "backspace" && s.back > 0 { let id = s.back; s.back = 0; jump(mut s, messages, id); return "" }
+    if s.mode == "help" {
+        if key == "esc" || key == "enter" || key == "text" { s.mode = "browse" }
+        return ""
+    }
+    if s.mode == "boards" {
+        if key == "esc" || (key == "text" && text == "q") { s.mode = "browse" }
+        else if key == "up" || (key == "text" && text == "k") { if s.board_index > 0 { s.board_index -= 1 } }
+        else if key == "down" || (key == "text" && text == "j") { if s.board_index + 1 < count { s.board_index += 1 } }
+        else if key == "enter" && count > 0 { s.mode = "browse"; return "switch" }
+        return ""
+    }
+    if s.mode == "detail" {
+        let shown = filtered(s, messages)
+        let last = if shown.is_empty() { 0 } else { shown.len() - 1 }
+        if key == "esc" || key == "enter" { s.mode = "browse"; s.follow = s.selected >= last }
+        else if key == "text" && text == "q" { return "quit" }
+        else if key == "text" && text == "y" { return "copy" }
+        else if key == "text" && text == "," { s.mode = "settings" }
+        else if key == "text" && text == "f" { s.mode = "browse"; s.follow = true }
+        else if key == "text" && text == "r" && s.selected < shown.len() { begin_reply(mut s, messages[shown[s.selected]]) }
+        else if key == "left" || (key == "text" && text == "p") { if s.selected > 0 { s.selected -= 1; s.scroll = 0 } }
+        else if key == "right" || (key == "text" && text == "n") { if s.selected < last { s.selected += 1; s.scroll = 0 } }
+        else if key == "home" || (key == "text" && text == "g") { s.scroll = 0 }
+        else if key == "end" || (key == "text" && text == "G") { s.scroll = 1000000 }
+        else if key == "up" || (key == "text" && text == "k") { if s.scroll > 0 { s.scroll -= 1 } }
+        else if key == "down" || (key == "text" && text == "j") { s.scroll += 1 }
+        else if key == "pgup" { if s.scroll > 10 { s.scroll -= 10 } else { s.scroll = 0 } }
+        else if key == "pgdn" { s.scroll += 10 }
+        return ""
+    }
+    s.scroll = 0
+    s.loose = false
+    if key == "esc" { show_all(mut s) }
+    if key == "tab" || key == "backtab" {
+        let channels: Vec<str> = [""]
+        for m in messages { if !channels.contains(m.to) { channels.push(m.to.clone()) } }
+        let next = ""
+        for i in 0..channels.len() {
+            if s.channel != channels[i] { continue }
+            if key == "tab" && i + 1 < channels.len() { next = channels[i + 1].clone() }
+            if key == "backtab" { next = channels[if i == 0 { channels.len() - 1 } else { i - 1 }].clone() }
+        }
+        s.channel = next
+        s.follow = true
+        return ""
+    }
+    let indices = filtered(s, messages)
+    let n = indices.len()
+    if n == 0 { s.selected = 0 }
+    else if s.selected >= n { s.selected = n - 1 }
+    if key == "up" || (key == "text" && text == "k") {
+        if s.selected > 0 { s.selected -= 1 }
+        s.follow = false
+    }
+    else if key == "down" || (key == "text" && text == "j") {
+        if s.selected + 1 < n { s.selected += 1 }
+        s.follow = n > 0 && s.selected == n - 1
+    }
+    else if key == "pgup" { s.selected = if s.selected > 10 { s.selected - 10 } else { 0 }; s.follow = false }
+    else if key == "pgdn" && n > 0 { s.selected = std.num.min(s.selected + 10, n - 1); s.follow = s.selected == n - 1 }
+    else if key == "text" && text == "s" {
+        let anchor = if n > 0 { messages[indices[s.selected]].id } else { 0 }
+        s.quiet = !s.quiet
+        s.prefs.notices = !s.quiet
+        let now = filtered(s, messages)
+        s.selected = 0
+        for i in 0..now.len() { if messages[now[i]].id <= anchor { s.selected = i } }
+    }
+    else if key == "home" || (key == "text" && text == "g") { s.selected = 0; s.follow = false }
+    else if key == "end" || (key == "text" && text == "G") { if n > 0 { s.selected = n - 1 }; s.follow = true }
+    else if key == "enter" && n > 0 { s.mode = "detail"; s.scroll = 0; s.follow = false }
+    else if key == "text" && text == "q" { return "quit" }
+    else if key == "text" && text == "c" { s.mode = "compose"; s.kind = "chat"; s.target = if s.channel.is_empty() { "all" } else { s.channel.clone() }; s.edit_target = false; s.cursor = s.draft.len() }
+    else if key == "text" && text == "r" && n > 0 { begin_reply(mut s, messages[indices[s.selected]]) }
+    else if key == "text" && text == "/" { s.mode = "search" }
+    else if key == "text" && text == "b" { s.mode = "boards"; if count == 0 { s.board_index = 0 } else if s.board_index >= count { s.board_index = count - 1 } }
+    else if key == "text" && text == "?" { s.mode = "help" }
+    else if key == "text" && text == "," { s.mode = "settings" }
+    else if key == "text" && text == "y" { return "copy" }
+    else if key == "text" && text == "f" { s.follow = !s.follow }
+    else if key == "text" && text == "v" { let next = cycle(["", "asks", "results"], s.view, true); show_all(mut s); s.view = next }
+    else if key == "text" && text == "a" {
+        let names: Vec<str> = [""]
+        for m in messages { if m.sender != "bus" && !names.contains(m.sender) { names.push(m.sender.clone()) } }
+        s.agent = cycle(names, s.agent, true)
+        s.follow = true
+    }
+    ""
+}

@@ -1,0 +1,440 @@
+namespace trochia
+
+/// Filters for `hist`. All given filters must match.
+pub struct Query {
+    pub n: i64 = 30
+    pub sender: Option<str> = .None
+    pub to: Option<str> = .None
+    pub kinds: Vec<str> = []
+    /// Case-insensitive part of the body.
+    pub grep: str = ""
+}
+
+priv const STORE_SCHEMA: str = "
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, \"from\" TEXT NOT NULL, \"to\" TEXT NOT NULL, kind TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '', ref TEXT, client TEXT, sid TEXT, agent_pid INTEGER, verified INTEGER, flag TEXT);
+CREATE INDEX IF NOT EXISTS messages_to ON messages(\"to\", id);
+CREATE INDEX IF NOT EXISTS messages_from ON messages(\"from\", id);
+CREATE INDEX IF NOT EXISTS messages_kind ON messages(kind, id);
+CREATE TABLE IF NOT EXISTS cursors (who TEXT PRIMARY KEY, last_id INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS claims (path TEXT PRIMARY KEY, owner TEXT NOT NULL, ts TEXT);
+CREATE TABLE IF NOT EXISTS sessions (
+  key TEXT PRIMARY KEY, name TEXT NOT NULL, client TEXT, sid TEXT, agent_pid INTEGER, agent_start TEXT,
+  cwd TEXT, first_seen TEXT, last_seen TEXT);
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY, who TEXT, cmd TEXT, label TEXT, cwd TEXT, pid INTEGER, start TEXT, \"end\" TEXT,
+  code INTEGER, log TEXT, client TEXT, sid TEXT, agent_pid INTEGER);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+"
+
+priv const STORE_MSG_COLS: str = "id, ts, \"from\", \"to\", kind, body, ref, client, sid, agent_pid, verified, flag"
+priv const STORE_SESSION_COLS: str = "key, name, client, sid, agent_pid, agent_start, cwd, first_seen, last_seen, pane, nudge"
+priv const STORE_RUN_COLS: str = "id, who, cmd, label, cwd, pid, start, \"end\", code, log, client, sid, agent_pid, block"
+
+// ---------------------------------------------------------------- connections
+
+/// The daemon's connection: WAL, schema created, missing v0.4 columns added.
+pub fn open_rw(path: str) -> bsqlite.Database needs { Sys } fails { Error } {
+    let db = try { bsqlite.Database.open_rw(path)? } catch { e => fail store_error(e) }
+    errdefer bsqlite.Database.close(move db)
+    bsqlite.Database.set_busy_timeout(mut db, std.time.Duration { ns: 5000000000 })
+    store_script(mut db, "PRAGMA journal_mode=WAL")?
+    store_script(mut db, "PRAGMA synchronous=NORMAL")?
+    store_script(mut db, STORE_SCHEMA)?
+    store_add_column(mut db, "sessions", "pane", "TEXT")?
+    store_add_column(mut db, "sessions", "nudge", "INTEGER")?
+    store_add_column(mut db, "runs", "block", "TEXT")?
+    store_script(mut db, "INSERT OR IGNORE INTO meta (k, v) VALUES ('schema', '1')")?
+    move db
+}
+
+/// A reader, or a failure when there is no database yet.
+pub fn open_ro(path: str) -> bsqlite.Database needs { Sys } fails { Error } {
+    if !exists(path) { fail .Failed { why: "no database at $path" } }
+    let db = try { bsqlite.Database.open(path)? } catch { e => fail store_error(e) }
+    errdefer bsqlite.Database.close(move db)
+    bsqlite.Database.set_busy_timeout(mut db, std.time.Duration { ns: 100000000 })
+    let _ = store_rows(mut db, "SELECT 1 FROM messages LIMIT 1", [])?
+    move db
+}
+
+priv fn store_add_column(mut db: bsqlite.Database, table: str, col: str, kind: str) needs { Sys } fails { Error } {
+    let info = store_rows(mut db, "PRAGMA table_info($table)", [])?
+    for i in 0..info.rows.len() {
+        if store_text(info, i, 1) == .Some(col.clone()) { return }
+    }
+    store_script(mut db, "ALTER TABLE $table ADD COLUMN $col $kind")?
+}
+
+// ---------------------------------------------------------------- statements and values
+
+priv fn store_error(e: bsqlite.Error) -> Error { .Failed { why: "database: ${bsqlite.error_text(e)}" } }
+
+priv fn store_script(mut db: bsqlite.Database, sql: str) needs { Sys } fails { Error } {
+    try { let _ = db.exec(sql)? } catch { e => fail store_error(e) }
+}
+
+priv fn store_exec(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) needs { Sys } fails { Error } {
+    try { let _ = db.exec_params(sql, params.view_of())? } catch { e => fail store_error(e) }
+}
+
+priv fn store_rows(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet needs { Sys } fails { Error } {
+    try { db.query_params(sql, params.view_of())? } catch { e => fail store_error(e) }
+}
+
+priv fn store_str(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+priv fn store_int(n: i64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(n) }
+priv fn store_opt_str(s: Option<str>) -> bsqlite.OwnedVal {
+    if s is .Some(v) { store_str(v) } else { bsqlite.OwnedVal.Null }
+}
+priv fn store_opt_int(n: Option<i64>) -> bsqlite.OwnedVal {
+    if n is .Some(v) { store_int(v) } else { bsqlite.OwnedVal.Null }
+}
+
+priv fn store_text(r: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    let .Some(v) = r.cell(row, col) else { return .None }
+    match v {
+        .Text(b) => .Some(std.text.from_utf8_lossy(b.view_of())),
+        _ => .None,
+    }
+}
+priv fn store_num(r: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
+    let .Some(v) = r.cell(row, col) else { return .None }
+    v.as_i64()
+}
+
+// ---------------------------------------------------------------- messages and cursors
+
+pub fn insert_msg(mut db: bsqlite.Database, m: Message) needs { Sys } fails { Error } {
+    let verified: Option<i64> = if m.verified is .Some(v) { .Some(if v { 1 } else { 0 }) } else { .None }
+    let p: Vec<bsqlite.OwnedVal> = [
+        store_int(m.id), store_str(m.ts), store_str(m.sender), store_str(m.to), store_str(m.kind), store_str(m.body),
+        store_opt_str(m.ref), store_opt_str(m.client), store_opt_str(m.sid), store_opt_int(m.agent_pid),
+        store_opt_int(verified), store_opt_str(m.flag),
+    ]
+    store_exec(mut db, "INSERT OR IGNORE INTO messages ($STORE_MSG_COLS) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", p)?
+}
+
+priv fn store_messages(mut db: bsqlite.Database, tail: str, params: Vec<bsqlite.OwnedVal>) -> Vec<Message> needs { Sys } fails { Error } {
+    let r = store_rows(mut db, "SELECT $STORE_MSG_COLS FROM messages$tail", params)?
+    let out: Vec<Message> = []
+    for i in 0..r.rows.len() {
+        let verified: Option<bool> = if store_num(r, i, 10) is .Some(v) { .Some(v != 0) } else { .None }
+        out.push(Message {
+            id: store_num(r, i, 0) ?? 0,
+            ts: store_text(r, i, 1) ?? "",
+            sender: store_text(r, i, 2) ?? "",
+            to: store_text(r, i, 3) ?? "",
+            kind: store_text(r, i, 4) ?? "",
+            body: store_text(r, i, 5) ?? "",
+            ref: store_text(r, i, 6),
+            client: store_text(r, i, 7),
+            sid: store_text(r, i, 8),
+            agent_pid: store_num(r, i, 9),
+            verified,
+            flag: store_text(r, i, 11),
+        })
+    }
+    out
+}
+
+pub fn last_id(mut db: bsqlite.Database) -> i64 needs { Sys } fails { Error } {
+    let r = store_rows(mut db, "SELECT COALESCE(MAX(id), 0) FROM messages", [])?
+    store_num(r, 0, 0) ?? 0
+}
+
+pub fn get_cursor(mut db: bsqlite.Database, who: str) -> i64 needs { Sys } fails { Error } {
+    let r = store_rows(mut db, "SELECT last_id FROM cursors WHERE who=?", [store_str(who)])?
+    store_num(r, 0, 0) ?? 0
+}
+
+/// Never moves a cursor back.
+pub fn set_cursor(mut db: bsqlite.Database, who: str, id: i64) needs { Sys } fails { Error } {
+    let sql = "INSERT INTO cursors (who, last_id) VALUES (?, ?) ON CONFLICT(who) DO UPDATE SET last_id=MAX(last_id, excluded.last_id)"
+    store_exec(mut db, sql, [store_str(who), store_int(id)])?
+}
+
+/// Messages after id `after` for `who` or "all", oldest first.
+pub fn unread(mut db: bsqlite.Database, who: str, after: i64, include_self: bool) -> Vec<Message> needs { Sys } fails { Error } {
+    let params: Vec<bsqlite.OwnedVal> = [store_int(after), store_str(who)]
+    let tail: str = " WHERE id > ? AND \"to\" IN (?, 'all')"
+    if !include_self {
+        tail.push(" AND \"from\" != ?")
+        params.push(store_str(who))
+    }
+    tail.push(" ORDER BY id")
+    store_messages(mut db, tail, params)?
+}
+
+/// The last `q.n` matches, oldest first.
+pub fn hist(mut db: bsqlite.Database, q: Query) -> Vec<Message> needs { Sys } fails { Error } {
+    let wheres: Vec<str> = []
+    let params: Vec<bsqlite.OwnedVal> = []
+    if q.sender is .Some(s) && s != "" {
+        wheres.push("\"from\" = ?")
+        params.push(store_str(s))
+    }
+    if q.to is .Some(t) && t != "" {
+        wheres.push("\"to\" = ?")
+        params.push(store_str(t))
+    }
+    if q.kinds.len() > 0 {
+        let marks: str = "?"
+        for i in 0..q.kinds.len() {
+            if i > 0 { marks.push(",?") }
+            params.push(store_str(q.kinds[i]))
+        }
+        wheres.push("kind IN ($marks)")
+    }
+    if q.grep != "" {
+        let esc = q.grep.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        wheres.push("body LIKE ? ESCAPE '\\'")
+        params.push(store_str("%$esc%"))
+    }
+    let filter: str = ""
+    for i in 0..wheres.len() {
+        filter.push(if i == 0 { " WHERE " } else { " AND " })
+        filter.push(wheres[i])
+    }
+    params.push(store_int(q.n))
+    let out = store_messages(mut db, "$filter ORDER BY id DESC LIMIT ?", params)?
+    out.reverse()
+    out
+}
+
+// ---------------------------------------------------------------- claims
+
+pub fn claims(mut db: bsqlite.Database) -> Map<str, str> needs { Sys } fails { Error } {
+    let r = store_rows(mut db, "SELECT path, owner FROM claims", [])?
+    let out: Map<str, str> = Map.new()
+    for i in 0..r.rows.len() { out.insert(store_text(r, i, 0) ?? "", store_text(r, i, 1) ?? "") }
+    out
+}
+
+/// Owner `None` deletes the claim.
+pub fn set_claim(mut db: bsqlite.Database, path: str, owner: Option<str>, ts: str) needs { Sys } fails { Error } {
+    if owner is .Some(who) {
+        store_exec(mut db, "INSERT OR REPLACE INTO claims (path, owner, ts) VALUES (?, ?, ?)",
+            [store_str(path), store_str(who), store_str(ts)])?
+    } else {
+        store_exec(mut db, "DELETE FROM claims WHERE path=?", [store_str(path)])?
+    }
+}
+
+// ---------------------------------------------------------------- sessions
+
+/// All sessions with `key` set. A v0.4 "codex:<pid>" key becomes "codex:<pid>:<sid>".
+pub fn sessions(mut db: bsqlite.Database) -> Vec<Session> needs { Sys } fails { Error } {
+    let all = store_session_rows(mut db)?
+    let moved = false
+    for s in all {
+        let .Some(pid) = s.agent_pid else { continue }
+        let .Some(sid) = s.sid else { continue }
+        if s.client != .Some("codex") || sid == "" || s.key != "codex:$pid" { continue }
+        store_exec(mut db, "UPDATE OR IGNORE sessions SET key=? WHERE key=?", [store_str("${s.key}:$sid"), store_str(s.key)])?
+        del_session(mut db, s.key)?
+        moved = true
+    }
+    if moved { store_session_rows(mut db)? } else { all }
+}
+
+priv fn store_session_rows(mut db: bsqlite.Database) -> Vec<Session> needs { Sys } fails { Error } {
+    let r = store_rows(mut db, "SELECT $STORE_SESSION_COLS FROM sessions", [])?
+    let out: Vec<Session> = []
+    for i in 0..r.rows.len() {
+        out.push(Session {
+            key: store_text(r, i, 0) ?? "",
+            name: store_text(r, i, 1) ?? "",
+            client: store_text(r, i, 2),
+            sid: store_text(r, i, 3),
+            agent_pid: store_num(r, i, 4),
+            agent_start: store_text(r, i, 5),
+            cwd: store_text(r, i, 6),
+            first_seen: store_text(r, i, 7),
+            last_seen: store_text(r, i, 8),
+            pane: store_pane(store_text(r, i, 9)),
+            nudge: store_num(r, i, 10),
+        })
+    }
+    out
+}
+
+priv fn store_pane(text: Option<str>) -> Option<Pane> {
+    let .Some(t) = text else { return .None }
+    try { .Some(std.json.decode<Pane>(t)?) } catch { _ => .None }
+}
+
+pub fn put_session(mut db: bsqlite.Database, s: Session) needs { Sys } fails { Error } {
+    let pane: Option<str> = if s.pane is .Some(p) { .Some(std.json.encode(p)) } else { .None }
+    let p: Vec<bsqlite.OwnedVal> = [
+        store_str(s.key), store_str(s.name), store_opt_str(s.client), store_opt_str(s.sid), store_opt_int(s.agent_pid),
+        store_opt_str(s.agent_start), store_opt_str(s.cwd), store_opt_str(s.first_seen), store_opt_str(s.last_seen),
+        store_opt_str(pane), store_opt_int(s.nudge),
+    ]
+    store_exec(mut db, "INSERT OR REPLACE INTO sessions ($STORE_SESSION_COLS) VALUES (?,?,?,?,?,?,?,?,?,?,?)", p)?
+}
+
+pub fn del_session(mut db: bsqlite.Database, key: str) needs { Sys } fails { Error } {
+    store_exec(mut db, "DELETE FROM sessions WHERE key=?", [store_str(key)])?
+}
+
+// ---------------------------------------------------------------- runs
+
+pub fn save_run(mut db: bsqlite.Database, r: Run) needs { Sys } fails { Error } {
+    let p: Vec<bsqlite.OwnedVal> = [
+        store_str(r.id), store_opt_str(r.who), store_opt_str(r.cmd), store_opt_str(r.label), store_opt_str(r.cwd),
+        store_opt_int(r.pid), store_opt_str(r.start), store_opt_str(r.ended), store_opt_int(r.code),
+        store_opt_str(r.log), store_opt_str(r.client), store_opt_str(r.sid), store_opt_int(r.agent_pid),
+        store_opt_str(r.block),
+    ]
+    store_exec(mut db, "INSERT OR REPLACE INTO runs ($STORE_RUN_COLS) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", p)?
+}
+
+/// The newest `n` runs, oldest first.
+pub fn list_runs(mut db: bsqlite.Database, n: i64) -> Vec<Run> needs { Sys } fails { Error } {
+    let r = store_rows(mut db, "SELECT $STORE_RUN_COLS FROM runs ORDER BY start DESC LIMIT ?", [store_int(n)])?
+    let out: Vec<Run> = []
+    for i in 0..r.rows.len() {
+        out.push(Run {
+            id: store_text(r, i, 0) ?? "",
+            who: store_text(r, i, 1),
+            cmd: store_text(r, i, 2),
+            label: store_text(r, i, 3),
+            cwd: store_text(r, i, 4),
+            pid: store_num(r, i, 5),
+            start: store_text(r, i, 6),
+            ended: store_text(r, i, 7),
+            code: store_num(r, i, 8),
+            log: store_text(r, i, 9),
+            client: store_text(r, i, 10),
+            sid: store_text(r, i, 11),
+            agent_pid: store_num(r, i, 12),
+            block: store_text(r, i, 13),
+        })
+    }
+    out.reverse()
+    out
+}
+
+/// Marks runs left over from a dead daemon as "lost: daemon restarted".
+pub fn lose_runs(mut db: bsqlite.Database) needs { Sys } fails { Error } {
+    store_exec(mut db, "UPDATE runs SET \"end\"=? WHERE code IS NULL AND \"end\" IS NULL", [store_str("lost: daemon restarted")])?
+}
+
+// ---------------------------------------------------------------- v0.1/v0.2 files
+
+@derive(std.Json)
+priv struct StoreOldSession {
+    name: Option<str> = .None
+    client: Option<str> = .None
+    sid: Option<str> = .None
+    agent_pid: Option<i64> = .None
+    cwd: Option<str> = .None
+    first_seen: Option<str> = .None
+    last_seen: Option<str> = .None
+}
+
+/// One-time import of v0.1/v0.2 files. `None` when there are none.
+pub fn import_legacy(mut db: bsqlite.Database, c: Ctx) -> Option<Imported> needs { Sys } fails { Error } {
+    let paths: Vec<str> = [c.old_log.clone(), c.old_cursors.clone(), join(c.state, "claims.json"), join(c.state, "sessions.json")]
+    if !(exists(paths[0]) || exists(paths[1]) || exists(paths[2]) || exists(paths[3])) { return .None }
+    store_script(mut db, "BEGIN")?
+    let done = try {
+        let counts = store_import(mut db, paths)?
+        store_script(mut db, "COMMIT")?
+        counts
+    } catch { e => {
+        store_script(mut db, "ROLLBACK") catch { _ => () }
+        fail e
+    } }
+    for p in paths {
+        if exists(p) {
+            try { std.sys.Fs.rename(p, "$p.imported")? } catch { e => fail io(e) }
+        }
+    }
+    .Some(done)
+}
+
+/// `paths`: the log, the cursor directory, the claims and the sessions.
+priv fn store_import(mut db: bsqlite.Database, paths: Vec<str>) -> Imported needs { Sys } fails { Error } {
+    let messages = store_import_log(mut db, paths[0])?
+    let cursors = store_import_cursors(mut db, paths[1])?
+    let claims = store_import_claims(mut db, paths[2])?
+    let sessions = store_import_sessions(mut db, paths[3])?
+    Imported { messages, cursors, claims, sessions }
+}
+
+/// Counts every line that is JSON; only those that are whole messages are stored.
+priv fn store_import_log(mut db: bsqlite.Database, path: str) -> i64 needs { Sys } fails { Error } {
+    let n: i64 = 0
+    for line in store_lines(path) {
+        let valid = try { let _ = std.json.Value.parse(line)?; true } catch { _ => false }
+        if !valid { continue }
+        n += 1
+        if store_message_of(line) is .Some(m) { insert_msg(mut db, m)? }
+    }
+    n
+}
+
+priv fn store_lines(path: str) -> Vec<str> needs { Sys } {
+    let out: Vec<str> = []
+    let text = read_text(path) ?? ""
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line != "" { out.push(line.clone()) }
+    }
+    out
+}
+
+priv fn store_message_of(line: str) -> Option<Message> {
+    try { .Some(std.json.decode<Message>(line)?) } catch { _ => .None }
+}
+
+/// The messages of a v0.2 `log.jsonl`, bad lines skipped.
+pub fn load_jsonl(path: str) -> Vec<Message> needs { Sys } {
+    let out: Vec<Message> = []
+    for line in store_lines(path) {
+        if store_message_of(line) is .Some(m) { out.push(m.clone()) }
+    }
+    out
+}
+
+priv fn store_import_cursors(mut db: bsqlite.Database, dir: str) -> i64 needs { Sys } fails { Error } {
+    let n: i64 = 0
+    for name in list(dir, "") {
+        if name.starts_with(".") || name.ends_with(".tmp") { continue }
+        let .Some(text) = read_text(join(dir, name)) else { continue }
+        let digits = text.trim()
+        let id: i64 = 0
+        if digits != "" {
+            let .Some(v) = (try std.text.parse_i64(digits)).ok() else { continue }
+            id = v
+        }
+        set_cursor(mut db, name, id)?
+        n += 1
+    }
+    n
+}
+
+priv fn store_import_claims(mut db: bsqlite.Database, path: str) -> i64 needs { Sys } fails { Error } {
+    let text = read_text(path) ?? "{}"
+    let old: Map<str, str> = try { std.json.decode<Map<str, str>>(text)? } catch { _ => Map.new() }
+    for (file, owner) in old.entries() {
+        store_exec(mut db, "INSERT OR IGNORE INTO claims (path, owner) VALUES (?, ?)", [store_str(file), store_str(owner)])?
+    }
+    old.len().to_i64()
+}
+
+priv fn store_import_sessions(mut db: bsqlite.Database, path: str) -> i64 needs { Sys } fails { Error } {
+    let text = read_text(path) ?? "{}"
+    let old: Map<str, StoreOldSession> = try { std.json.decode<Map<str, StoreOldSession>>(text)? } catch { _ => Map.new() }
+    let sql = "INSERT OR IGNORE INTO sessions (key, name, client, sid, agent_pid, cwd, first_seen, last_seen) VALUES (?,?,?,?,?,?,?,?)"
+    for (key, e) in old.entries() {
+        store_exec(mut db, sql, [
+            store_str(key), store_opt_str(e.name), store_opt_str(e.client), store_opt_str(e.sid),
+            store_opt_int(e.agent_pid), store_opt_str(e.cwd), store_opt_str(e.first_seen), store_opt_str(e.last_seen),
+        ])?
+    }
+    old.len().to_i64()
+}

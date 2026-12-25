@@ -1,0 +1,105 @@
+namespace trochia.board
+
+// The host owns the tty and daemon connection. One event in, one frame out.
+pub struct Event {
+    pub key: str
+    pub text: str
+    pub x: u64
+    pub y: u64
+    pub prefs: Prefs
+    pub cols: u64
+    pub rows: u64
+    pub label: str
+    pub read_only: bool
+    pub status: str
+    pub notice: str
+    pub boards: Vec<str>
+    pub messages: Vec<Message>
+}
+
+pub struct Reply {
+    pub action: str
+    pub frame: str
+    pub index: u64
+    pub target: str
+    pub kind: str
+    pub body: str
+    pub alert: bool
+    pub prefs: Prefs
+}
+
+pub fn dispatch(mut s: State, mut history: Vec<Message>, move e: Event) -> Reply {
+    let action = ""
+    let alert = false
+    let key = e.key.clone()
+    let text = e.text.clone()
+    s.prefs = e.prefs.clone()
+    s.quiet = !s.prefs.notices
+    let loading = key == "open" || key == "refresh" || key == "sent"
+    if !loading && key != "redraw" && !history.is_empty() { s.seen = history[history.len() - 1].id }
+    if key == "click" {
+        key = ""
+        let found = s.hits.len()
+        for i in 0..s.hits.len() { if s.hits[i].y == e.y && e.x >= s.hits[i].x && e.x < s.hits[i].x + s.hits[i].w { found = i } }
+        if found < s.hits.len() {
+            let target = s.hits[found].clone()
+            if target.act == "key" || target.act == "text" { key = target.act.clone(); text = target.arg.clone(); if key == "key" { key = text.clone(); text = "" } }
+            else if target.act == "board" { s.board_index = target.n; key = "enter" }
+            else { action = press(mut s, target, history) }
+        }
+    } else if key == "drag" {
+        key = ""
+        if s.dragging && e.cols > s.rail && e.x > s.rail { s.prefs.split = std.num.clamp((e.x - s.rail) * 100 / (e.cols - s.rail), 30, 70) }
+    } else if key == "release" {
+        key = ""
+        s.dragging = false
+    } else if key == "wheelup" || key == "wheeldown" {
+        wheel(mut s, key == "wheeldown", e.x, e.boards.len(), filtered(s, history).len())
+        key = ""
+    }
+    if key.is_empty() || key == "redraw" {
+    } else if key == "picker" {
+        s.mode = "boards"
+    } else if loading {
+        let old = filtered(s, history)
+        let anchor = if s.selected < old.len() { history[old[s.selected]].id } else { 0 }
+        if key == "open" { s = State { prefs: e.prefs.clone(), quiet: !e.prefs.notices } }
+        if key == "sent" {
+            // Stay on this channel only if the new message appears in it.
+            let channel = if s.channel == s.target.trim() { s.channel.clone() } else { "" }
+            s = State { prefs: e.prefs.clone(), channel: move channel, quiet: s.quiet }
+        }
+        let newest = if history.is_empty() { 0 } else { history[history.len() - 1].id }
+        history = e.messages.clone()
+        if key == "open" || key == "sent" { s.seen = if e.read_only || history.is_empty() { 0 } else { history[history.len() - 1].id } }
+        else if newest > 0 { for m in history { if m.id > newest && m.kind == "ask" && s.prefs.alerts { alert = true } } }
+        let ids = filtered(s, history)
+        if !s.follow {
+            for i in 0..ids.len() {
+                if history[ids[i]].id == anchor { s.selected = i }
+            }
+        }
+    } else if s.mode == "boards" && ((e.label.is_empty() && key == "esc") || (key == "text" && text == "q")) {
+        action = "quit"
+    } else if e.read_only && (s.mode == "browse" || s.mode == "detail") && key == "text" && (text == "c" || text == "r") {
+        // Combined views cannot send. Pick one board first.
+        s.mode = "boards"
+    } else {
+        action = update(mut s, key, text, history, e.boards.len())
+    }
+    let ids = filtered(s, history)
+    let last = if ids.is_empty() { 0 } else { ids.len() - 1 }
+    if s.follow || s.selected > last { s.selected = last }
+    if e.read_only { s.seen = 0 }
+    let copied = if action == "copy" && !ids.is_empty() { history[ids[s.selected]].body.clone() } else { "" }
+    let frame = render(mut s, e, history, ids)
+    let send = action == "send"
+    Reply {
+        action: move action, frame: move frame, index: s.board_index,
+        target: if send { s.target.trim() } else { "" },
+        kind: if send { s.kind.clone() } else { "" },
+        body: if send { s.draft.clone() } else { move copied },
+        alert: alert, prefs: s.prefs.clone(),
+    }
+}
+

@@ -1,0 +1,118 @@
+namespace trochia.board
+
+const BOARDS_LIMIT: u64 = 50
+
+/// A project with a message board. The JSON field names are the format of boards.json.
+@derive(std.Json, Eq)
+pub struct Place {
+    pub root: str
+    pub state: str
+    pub label: str
+}
+
+/// `$XDG_STATE_HOME/trochia` (default `~/.local/state/trochia`).
+pub fn state_home() -> str needs { trochia.Sys } {
+    let base = trochia.env("XDG_STATE_HOME") ?? trochia.join(trochia.join(trochia.home(), ".local"), "state")
+    trochia.join(base, "trochia")
+}
+
+priv fn board_place(root: str, state: str) -> Place needs { trochia.Sys } {
+    let r = trochia.absolute(root)
+    let label = trochia.base_name(r)
+    Place { label: if label.is_empty() { r.clone() } else { move label }, state: trochia.absolute(state), root: move r }
+}
+
+priv fn registry() -> str needs { trochia.Sys } { trochia.join(state_home(), "boards.json") }
+
+priv fn recent() -> Vec<Place> needs { trochia.Sys } {
+    let out: Vec<Place> = []
+    let .Some(text) = trochia.read_text(registry()) else { return out }
+    let items: Vec<std.json.Value> = try { std.json.decode<Vec<std.json.Value>>(text)? } catch { _ => [] }
+    for i in 0..std.num.min(items.len(), BOARDS_LIMIT) {
+        let root = field(items[i], "root")
+        let state = field(items[i], "state")
+        if root.starts_with("/") && state.starts_with("/") { out.push(board_place(root, state)) }
+    }
+    out
+}
+
+priv fn field(item: std.json.Value, key: str) -> str {
+    if item.get_view(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+/// Makes the state directory, private to the user when it is new.
+priv fn make_state_home() needs { trochia.Sys } fails { trochia.Error } {
+    let dir = state_home()
+    if trochia.is_dir(dir) { return }
+    trochia.make_dirs(trochia.parent_of(dir))?
+    try { std.sys.Fs.create_dir_mode(dir, 0o700)? } catch { e => fail trochia.io(e) }
+}
+
+priv fn has_db(state: str) -> bool needs { trochia.Sys } {
+    try { std.sys.Fs.stat(real(trochia.join(state, "bus.db")))?.kind is .File } catch { _ => false }
+}
+
+priv fn real(path: str) -> str needs { trochia.Sys } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+/// The board for the current directory, or `None` when the user must pick one.
+pub fn here(c: trochia.Ctx, explicit: bool) -> Option<Place> needs { trochia.Sys } {
+    let cwd = trochia.absolute(trochia.cwd())
+    let root = trochia.absolute(c.cfg.root)
+    if explicit { return .Some(board_place(root, c.state)) }
+    let home = real(trochia.absolute(trochia.home()))
+    if real(cwd) == home { return .None }
+    if trochia.git_main_root(cwd) is .Some(found) {
+        let git = trochia.absolute(found)
+        if real(root) == real(git) { return .Some(board_place(root, c.state)) }
+        return .Some(board_place(git, trochia.join(git, ".bus")))
+    }
+    let current = cwd.clone()
+    while real(current) != home {
+        let state = trochia.join(current, ".bus")
+        if has_db(state) { return .Some(board_place(current, state)) }
+        let parent = trochia.parent_of(current)
+        if parent == current { break }
+        current = move parent
+    }
+    .None
+}
+
+priv fn add_board(mut out: Vec<Place>, move p: Place) needs { trochia.Sys } {
+    for q in out { if q.root == p.root && q.state == p.state { return } }
+    if has_db(p.state) { out.push(move p) }
+}
+
+/// Recent and nearby boards that have a database.
+pub fn nearby() -> Vec<Place> needs { trochia.Sys } {
+    let out: Vec<Place> = []
+    for p in recent() { add_board(mut out, p.clone()) }
+    let home = trochia.absolute(trochia.home())
+    let bases: Vec<str> = [trochia.absolute(trochia.cwd())]
+    for b in [home.clone(), trochia.join(home, "hub")] {
+        if !bases.contains(b) { bases.push(b.clone()) }
+    }
+    for base in bases {
+        add_board(mut out, board_place(base, trochia.join(base, ".bus")))
+        let children = std.sys.Fs.list(base) ?? []
+        for e in children {
+            if e.kind is .Dir {
+                let child = trochia.join(base, e.name)
+                add_board(mut out, board_place(child, trochia.join(child, ".bus")))
+            }
+        }
+    }
+    out
+}
+
+/// Records an opened board, newest first, at most 50.
+pub fn remember(p: Place) needs { trochia.Sys } {
+    let entry = board_place(p.root, p.state)
+    let entries: Vec<Place> = [entry.clone()]
+    for q in recent() {
+        if entries.len() < BOARDS_LIMIT && (q.root != entry.root || q.state != entry.state) { entries.push(q.clone()) }
+    }
+    try {
+        make_state_home()?
+        trochia.write_text(registry(), std.json.encode(entries))?
+    } catch { _ => () }
+}
