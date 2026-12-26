@@ -11,6 +11,8 @@ pub struct Theme {
     pub gold: str
     pub green: str
     pub red: str
+    pub code: str
+    pub path: str
     pub hues: Vec<str>
     // Senders in order of appearance, so neighbors never share a color.
     pub people: Vec<str>
@@ -21,12 +23,15 @@ priv fn fill_of(c: str) -> str { "\u{1b}[48;${c}m" }
 
 // One flat surface: selection and hierarchy come from ink, never from stacked fills.
 // Palette order: bg fg soft mute faint accent gold green red, then eight sender hues.
-priv fn build(p: Vec<str>) -> Theme {
+priv fn build(p: Vec<str>, code_hue: u64, path_hue: u64) -> Theme {
     let fg = ink_of(p[1])
     let bg = fill_of(p[0])
     let hues: Vec<str> = []
     for i in 9..p.len() { hues.push(ink_of(p[i])) }
+    let code = hues[code_hue].clone()
+    let path = hues[path_hue].clone()
     Theme {
+        code: move code, path: move path,
         base: "$bg$fg", reset: "\u{1b}[0m$bg$fg",
         soft: ink_of(p[2]), mute: ink_of(p[3]), faint: ink_of(p[4]), accent: ink_of(p[5]),
         gold: ink_of(p[6]), green: ink_of(p[7]), red: ink_of(p[8]),
@@ -47,14 +52,15 @@ pub fn theme(name: str) -> Theme {
     } else if name == "terminal" {
         // Keep the terminal's own background and text for 256-color terminals.
         p = ["5;0", "5;252", "5;247", "5;244", "5;239", "5;80", "5;179", "5;114", "5;167", "5;110", "5;180", "5;150", "5;175", "5;116", "5;141", "5;186", "5;209"]
-        let t = build(p)
+        let t = build(p, 4, 0)
         t.base = ""
         t.reset = "\u{1b}[0m"
         return t
     } else {
         p = ["2;15;17;26", "2;199;206;231", "2;146;155;190", "2;108;117;152", "2;52;58;84", "2;128;160;232", "2;210;178;129", "2;147;197;153", "2;219;128;150", "2;130;193;238", "2;180;159;234", "2;161;199;131", "2;227;162;129", "2;221;148;194", "2;106;202;196", "2;207;193;143", "2;143;168;238"]
     }
-    build(p)
+    // The sender hues that suit code and paths in each palette.
+    if name == "moss" { build(p, 3, 0) } else if name == "ember" { build(p, 7, 5) } else if name == "neon" { build(p, 2, 0) } else if name == "paper" { build(p, 1, 0) } else { build(p, 1, 0) }
 }
 
 pub fn hue(t: Theme, name: str) -> str {

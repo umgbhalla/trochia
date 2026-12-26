@@ -88,7 +88,7 @@ priv fn cycle(names: Vec<str>, now: str, forward: bool) -> str {
 }
 pub fn change(mut s: State, option: u64, forward: bool) {
     if option == 0 { s.prefs.theme = cycle(theme_names(), s.prefs.theme, forward) }
-    else if option == 1 { s.prefs.layout = cycle(["auto", "split", "cards"], s.prefs.layout, forward) }
+    else if option == 1 { s.prefs.layout = cycle(["auto", "split", "list"], s.prefs.layout, forward) }
     else if option == 2 { s.prefs.sidebar = !s.prefs.sidebar }
     else if option == 3 { s.follow = !s.follow; s.loose = false }
     else if option == 4 { s.quiet = !s.quiet; s.prefs.notices = !s.quiet }

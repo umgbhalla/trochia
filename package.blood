@@ -1,7 +1,7 @@
 /// trochiá: a local message bus and shared shell for coding agents. One binary: CLI, daemon and board.
 Package {
     name: "trochia"
-    version: "0.8.0"
+    version: "0.9.0"
     src: "src"
     entry: "trochia.main"
     toolchain: "0.0.23"

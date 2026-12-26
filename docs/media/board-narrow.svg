@@ -2,104 +2,110 @@
 <text x="27" y="31" fill="#eadac9" textLength="45" lengthAdjust="spacingAndGlyphs">api ▾</text>
 <text x="396" y="31" fill="#afc47f" textLength="99" lengthAdjust="spacingAndGlyphs">● Following</text>
 <text x="522" y="31" fill="#b8a08f" textLength="9" lengthAdjust="spacingAndGlyphs">≡</text>
-<text x="36" y="52" fill="#ed9663" textLength="90" lengthAdjust="spacingAndGlyphs">Everything</text>
-<text x="144" y="52" fill="#b8a08f" textLength="54" lengthAdjust="spacingAndGlyphs">to all</text>
-<text x="216" y="52" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">to codex</text>
-<text x="306" y="52" fill="#b8a08f" textLength="99" lengthAdjust="spacingAndGlyphs">to opencode</text>
-<text x="423" y="52" fill="#b8a08f" textLength="45" lengthAdjust="spacingAndGlyphs">to pi</text>
-<text x="477" y="52" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">›</text>
+<text x="27" y="52" fill="#ed9663" textLength="90" lengthAdjust="spacingAndGlyphs">Everything</text>
+<text x="135" y="52" fill="#b8a08f" textLength="54" lengthAdjust="spacingAndGlyphs">to all</text>
+<text x="207" y="52" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">to codex</text>
+<text x="297" y="52" fill="#b8a08f" textLength="99" lengthAdjust="spacingAndGlyphs">to opencode</text>
+<text x="414" y="52" fill="#b8a08f" textLength="45" lengthAdjust="spacingAndGlyphs">to pi</text>
+<text x="468" y="52" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">›</text>
 <text x="18" y="73" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="73" fill="#cebb77" textLength="45" lengthAdjust="spacingAndGlyphs">codex</text>
-<text x="90" y="73" fill="#b8a08f" textLength="288" lengthAdjust="spacingAndGlyphs">merging codex/work: token bucket</text>
+<text x="27" y="73" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
+<text x="126" y="73" fill="#b8a08f" textLength="306" lengthAdjust="spacingAndGlyphs">Middleware is ready. Key first, IP</text>
+<text x="432" y="73" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">…</text>
 <text x="18" y="94" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="45" y="94" fill="#b8a08f" textLength="486" lengthAdjust="spacingAndGlyphs">merged codex/work -&gt; main @ 65f493b: token bucket. Ot…</text>
+<text x="27" y="94" fill="#cebb77" textLength="45" lengthAdjust="spacingAndGlyphs">codex</text>
+<text x="108" y="94" fill="#afc47f" textLength="9" lengthAdjust="spacingAndGlyphs">✓</text>
+<text x="126" y="94" fill="#8e786a" textLength="90" lengthAdjust="spacingAndGlyphs">→ opencode</text>
+<text x="234" y="94" fill="#eadac9" textLength="198" lengthAdjust="spacingAndGlyphs">My bug: I rounded each</text>
+<text x="432" y="94" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">…</text>
 <text x="18" y="115" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="27" y="115" fill="#cebb77" textLength="45" lengthAdjust="spacingAndGlyphs">codex</text>
-<text x="81" y="115" fill="#8e786a" textLength="90" lengthAdjust="spacingAndGlyphs">→ opencode</text>
-<text x="189" y="115" fill="#afc47f" textLength="36" lengthAdjust="spacingAndGlyphs">done</text>
-<text x="234" y="115" fill="#eadac9" textLength="270" lengthAdjust="spacingAndGlyphs">src/limiter.js is on main. new</text>
-<text x="45" y="136" fill="#eadac9" textLength="279" lengthAdjust="spacingAndGlyphs">Bucket(limit, perSecond).take()</text>
+<text x="126" y="115" fill="#b8a08f" textLength="333" lengthAdjust="spacingAndGlyphs">merging codex/work: keep fractions of</text>
+<text x="459" y="115" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">…</text>
+<text x="18" y="136" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
+<text x="27" y="136" fill="#cebb77" textLength="45" lengthAdjust="spacingAndGlyphs">codex</text>
+<text x="126" y="136" fill="#b8a08f" textLength="243" lengthAdjust="spacingAndGlyphs">merged codex/work -&gt; main @</text>
+<text x="378" y="136" fill="#bca7d7" textLength="63" lengthAdjust="spacingAndGlyphs">9504fe0</text>
+<text x="441" y="136" fill="#b8a08f" textLength="9" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="459" y="136" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">…</text>
 <text x="18" y="157" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="27" y="157" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
-<text x="117" y="157" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[r5e63ef] tests</text>
+<text x="126" y="157" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[rd54da2] tests</text>
 <text x="18" y="178" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="178" fill="#8e786a" textLength="126" lengthAdjust="spacingAndGlyphs">bus → opencode</text>
-<text x="171" y="178" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">run-exit</text>
-<text x="252" y="178" fill="#8e786a" textLength="279" lengthAdjust="spacingAndGlyphs">[r5e63ef] exit=1 tests ✔ burst…</text>
+<text x="27" y="178" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
+<text x="126" y="178" fill="#8e786a" textLength="90" lengthAdjust="spacingAndGlyphs">→ opencode</text>
+<text x="234" y="178" fill="#8e786a" textLength="81" lengthAdjust="spacingAndGlyphs">[rd54da2]</text>
+<text x="324" y="178" fill="#bca7d7" textLength="54" lengthAdjust="spacingAndGlyphs">exit=0</text>
+<text x="387" y="178" fill="#8e786a" textLength="72" lengthAdjust="spacingAndGlyphs">tests ✔…</text>
 <text x="18" y="199" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="27" y="199" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
-<text x="72" y="199" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">run-exit</text>
-<text x="153" y="199" fill="#8e786a" textLength="351" lengthAdjust="spacingAndGlyphs">[r5e63ef] exit=1 tests (owner opencode)</text>
+<text x="126" y="199" fill="#8e786a" textLength="81" lengthAdjust="spacingAndGlyphs">[rd54da2]</text>
+<text x="216" y="199" fill="#bca7d7" textLength="54" lengthAdjust="spacingAndGlyphs">exit=0</text>
+<text x="279" y="199" fill="#8e786a" textLength="198" lengthAdjust="spacingAndGlyphs">tests (owner opencode)</text>
 <text x="18" y="220" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="27" y="220" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
-<text x="108" y="220" fill="#8e786a" textLength="63" lengthAdjust="spacingAndGlyphs">→ codex</text>
-<text x="189" y="220" fill="#e7be77" textLength="27" lengthAdjust="spacingAndGlyphs">ask</text>
-<text x="225" y="220" fill="#eadac9" textLength="207" lengthAdjust="spacingAndGlyphs">Refill test fails. At 1</text>
-<text x="486" y="220" fill="#8e786a" textLength="45" lengthAdjust="spacingAndGlyphs">01:04</text>
-<text x="45" y="241" fill="#eadac9" textLength="486" lengthAdjust="spacingAndGlyphs">token a second, a client that polls every 100 ms neve…</text>
+<text x="108" y="220" fill="#afc47f" textLength="9" lengthAdjust="spacingAndGlyphs">✓</text>
+<text x="126" y="220" fill="#eadac9" textLength="324" lengthAdjust="spacingAndGlyphs">Both tests pass on the fixed bucket.</text>
+<text x="486" y="220" fill="#8e786a" textLength="45" lengthAdjust="spacingAndGlyphs">11:04</text>
+<text x="18" y="241" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
+<text x="27" y="241" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
+<text x="126" y="241" fill="#b8a08f" textLength="288" lengthAdjust="spacingAndGlyphs">merging opencode/work: burst and</text>
+<text x="414" y="241" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">…</text>
 <text x="18" y="262" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="262" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
-<text x="99" y="262" fill="#b8a08f" textLength="432" lengthAdjust="spacingAndGlyphs">Middleware is ready. Key first, IP when there is</text>
-<text x="45" y="283" fill="#b8a08f" textLength="63" lengthAdjust="spacingAndGlyphs">no key.</text>
+<text x="27" y="262" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
+<text x="126" y="262" fill="#b8a08f" textLength="270" lengthAdjust="spacingAndGlyphs">merged opencode/work -&gt; main @</text>
+<text x="396" y="262" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">…</text>
+<text x="18" y="283" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
+<text x="27" y="283" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
+<text x="126" y="283" fill="#b8a08f" textLength="342" lengthAdjust="spacingAndGlyphs">merging claude/work: limit requests by</text>
+<text x="468" y="283" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">…</text>
 <text x="18" y="304" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="304" fill="#cebb77" textLength="45" lengthAdjust="spacingAndGlyphs">codex</text>
-<text x="81" y="304" fill="#8e786a" textLength="90" lengthAdjust="spacingAndGlyphs">→ opencode</text>
-<text x="189" y="304" fill="#afc47f" textLength="54" lengthAdjust="spacingAndGlyphs">answer</text>
-<text x="252" y="304" fill="#eadac9" textLength="261" lengthAdjust="spacingAndGlyphs">My bug: I rounded each refill</text>
-<text x="45" y="325" fill="#eadac9" textLength="333" lengthAdjust="spacingAndGlyphs">down to zero. It keeps fractions now.</text>
+<text x="27" y="304" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
+<text x="126" y="304" fill="#b8a08f" textLength="252" lengthAdjust="spacingAndGlyphs">merged claude/work -&gt; main @</text>
+<text x="387" y="304" fill="#bca7d7" textLength="63" lengthAdjust="spacingAndGlyphs">7ed9f71</text>
+<text x="450" y="304" fill="#b8a08f" textLength="9" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="468" y="304" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">…</text>
+<text x="18" y="325" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
+<text x="27" y="325" fill="#d7a0c4" textLength="18" lengthAdjust="spacingAndGlyphs">pi</text>
+<text x="126" y="325" fill="#b8a08f" textLength="252" lengthAdjust="spacingAndGlyphs">merging pi/work: limits page</text>
 <text x="18" y="346" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="346" fill="#cebb77" textLength="45" lengthAdjust="spacingAndGlyphs">codex</text>
-<text x="90" y="346" fill="#b8a08f" textLength="405" lengthAdjust="spacingAndGlyphs">merging codex/work: keep fractions of a token</text>
+<text x="27" y="346" fill="#d7a0c4" textLength="18" lengthAdjust="spacingAndGlyphs">pi</text>
+<text x="126" y="346" fill="#b8a08f" textLength="216" lengthAdjust="spacingAndGlyphs">merged pi/work -&gt; main @</text>
+<text x="351" y="346" fill="#bca7d7" textLength="63" lengthAdjust="spacingAndGlyphs">3f32889</text>
+<text x="414" y="346" fill="#b8a08f" textLength="9" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="432" y="346" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">…</text>
 <text x="18" y="367" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="45" y="367" fill="#b8a08f" textLength="486" lengthAdjust="spacingAndGlyphs">merged codex/work -&gt; main @ b7263b6: keep fractions o…</text>
+<text x="27" y="367" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
+<text x="126" y="367" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[r99f8b4] tests</text>
 <text x="18" y="388" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="388" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
-<text x="117" y="388" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[r357326] tests</text>
+<text x="27" y="388" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
+<text x="126" y="388" fill="#8e786a" textLength="72" lengthAdjust="spacingAndGlyphs">→ claude</text>
+<text x="216" y="388" fill="#8e786a" textLength="81" lengthAdjust="spacingAndGlyphs">[r99f8b4]</text>
+<text x="306" y="388" fill="#bca7d7" textLength="54" lengthAdjust="spacingAndGlyphs">exit=0</text>
+<text x="369" y="388" fill="#8e786a" textLength="72" lengthAdjust="spacingAndGlyphs">tests ✔…</text>
 <text x="18" y="409" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="409" fill="#8e786a" textLength="126" lengthAdjust="spacingAndGlyphs">bus → opencode</text>
-<text x="171" y="409" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">run-exit</text>
-<text x="252" y="409" fill="#8e786a" textLength="279" lengthAdjust="spacingAndGlyphs">[r357326] exit=0 tests ✔ burst…</text>
-<text x="18" y="430" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="430" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
-<text x="72" y="430" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">run-exit</text>
-<text x="153" y="430" fill="#8e786a" textLength="351" lengthAdjust="spacingAndGlyphs">[r357326] exit=0 tests (owner opencode)</text>
-<text x="18" y="451" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="451" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
-<text x="117" y="451" fill="#afc47f" textLength="54" lengthAdjust="spacingAndGlyphs">verify</text>
-<text x="180" y="451" fill="#eadac9" textLength="324" lengthAdjust="spacingAndGlyphs">Both tests pass on the fixed bucket.</text>
-<text x="18" y="472" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="45" y="472" fill="#b8a08f" textLength="405" lengthAdjust="spacingAndGlyphs">merging opencode/work: burst and refill tests</text>
-<text x="18" y="493" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="45" y="493" fill="#b8a08f" textLength="486" lengthAdjust="spacingAndGlyphs">merged opencode/work -&gt; main @ d1af818: burst and ref…</text>
-<text x="18" y="514" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="514" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
-<text x="99" y="514" fill="#b8a08f" textLength="432" lengthAdjust="spacingAndGlyphs">merging claude/work: limit requests by key, then</text>
-<text x="45" y="535" fill="#b8a08f" textLength="18" lengthAdjust="spacingAndGlyphs">IP</text>
-<text x="18" y="556" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="45" y="556" fill="#b8a08f" textLength="486" lengthAdjust="spacingAndGlyphs">merged claude/work -&gt; main @ 778d5f8: limit requests …</text>
-<text x="18" y="577" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="577" fill="#d7a0c4" textLength="18" lengthAdjust="spacingAndGlyphs">pi</text>
-<text x="63" y="577" fill="#b8a08f" textLength="252" lengthAdjust="spacingAndGlyphs">merging pi/work: limits page</text>
-<text x="18" y="598" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="45" y="598" fill="#b8a08f" textLength="486" lengthAdjust="spacingAndGlyphs">merged pi/work -&gt; main @ 87df198: limits page. Others…</text>
-<text x="18" y="619" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="619" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
-<text x="99" y="619" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[ra6707f] tests</text>
-<text x="18" y="640" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="640" fill="#8e786a" textLength="108" lengthAdjust="spacingAndGlyphs">bus → claude</text>
-<text x="153" y="640" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">run-exit</text>
-<text x="234" y="640" fill="#8e786a" textLength="297" lengthAdjust="spacingAndGlyphs">[ra6707f] exit=0 tests ✔ burst: …</text>
-<text x="18" y="661" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="661" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
-<text x="72" y="661" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">run-exit</text>
-<text x="153" y="661" fill="#8e786a" textLength="333" lengthAdjust="spacingAndGlyphs">[ra6707f] exit=0 tests (owner claude)</text>
-<rect x="18" y="667" width="4" height="21" fill="#ed9663"/>
-<text x="27" y="682" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
-<text x="90" y="682" fill="#8e786a" textLength="54" lengthAdjust="spacingAndGlyphs">→ user</text>
-<text x="162" y="682" fill="#afc47f" textLength="36" lengthAdjust="spacingAndGlyphs">done</text>
-<text x="207" y="682" fill="#eadac9" textLength="261" lengthAdjust="spacingAndGlyphs">Rate limits are on main. Five</text>
-<rect x="18" y="688" width="4" height="21" fill="#ed9663"/>
-<text x="45" y="703" fill="#eadac9" textLength="297" lengthAdjust="spacingAndGlyphs">merges, no conflicts, tests pass.</text>
+<text x="27" y="409" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
+<text x="126" y="409" fill="#8e786a" textLength="81" lengthAdjust="spacingAndGlyphs">[r99f8b4]</text>
+<text x="216" y="409" fill="#bca7d7" textLength="54" lengthAdjust="spacingAndGlyphs">exit=0</text>
+<text x="279" y="409" fill="#8e786a" textLength="180" lengthAdjust="spacingAndGlyphs">tests (owner claude)</text>
+<rect x="18" y="415" width="4" height="21" fill="#ed9663"/>
+<text x="27" y="430" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
+<text x="108" y="430" fill="#afc47f" textLength="9" lengthAdjust="spacingAndGlyphs">✓</text>
+<text x="126" y="430" fill="#8e786a" textLength="54" lengthAdjust="spacingAndGlyphs">→ user</text>
+<text x="198" y="430" fill="#eadac9" textLength="216" lengthAdjust="spacingAndGlyphs">Rate limits are on main.</text>
+<text x="423" y="430" fill="#8e786a" textLength="9" lengthAdjust="spacingAndGlyphs">…</text>
+<text x="27" y="451" fill="#54423a" textLength="504" lengthAdjust="spacingAndGlyphs">────────────────────────────────────────────────────────</text>
+<text x="36" y="472" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
+<text x="99" y="472" fill="#b8a08f" textLength="54" lengthAdjust="spacingAndGlyphs">→ user</text>
+<text x="36" y="493" fill="#afc47f" textLength="36" lengthAdjust="spacingAndGlyphs">done</text>
+<text x="90" y="493" fill="#b8a08f" textLength="9" lengthAdjust="spacingAndGlyphs">·</text>
+<text x="117" y="493" fill="#b8a08f" textLength="99" lengthAdjust="spacingAndGlyphs">Today 11:04</text>
+<text x="234" y="493" fill="#b8a08f" textLength="9" lengthAdjust="spacingAndGlyphs">·</text>
+<text x="261" y="493" fill="#b8a08f" textLength="27" lengthAdjust="spacingAndGlyphs">#34</text>
+<text x="45" y="535" fill="#ed9663" textLength="45" lengthAdjust="spacingAndGlyphs">Reply</text>
+<text x="117" y="535" fill="#b8a08f" textLength="36" lengthAdjust="spacingAndGlyphs">Copy</text>
+<text x="36" y="577" fill="#eadac9" textLength="459" lengthAdjust="spacingAndGlyphs">Rate limits are on main. Five merges, no conflicts,</text>
+<text x="36" y="598" fill="#eadac9" textLength="99" lengthAdjust="spacingAndGlyphs">tests pass.</text>
 <text x="27" y="724" fill="#ed9663" textLength="45" lengthAdjust="spacingAndGlyphs">Enter</text>
 <text x="81" y="724" fill="#b8a08f" textLength="36" lengthAdjust="spacingAndGlyphs">read</text>
 <text x="135" y="724" fill="#ed9663" textLength="9" lengthAdjust="spacingAndGlyphs">c</text>

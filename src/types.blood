@@ -1,6 +1,6 @@
 namespace trochia
 
-pub const VERSION: str = "0.8.0"
+pub const VERSION: str = "0.9.0"
 pub const CLAIMS_RETIRED: str = "claims are retired. Nothing is locked. Work in your own git worktree; trochia merge takes one branch at a time."
 pub const DISPLAY: str = "trochiá"
 

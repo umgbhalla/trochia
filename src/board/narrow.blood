@@ -1,0 +1,65 @@
+namespace trochia.board
+
+// The message list for panes too narrow for a split. One row each, on one left edge.
+pub struct Listing { pub lines: Vec<str>, pub owner: Vec<u64>, pub from: Vec<u64>, pub to: Vec<u64> }
+
+pub const NONE: u64 = 99999999
+
+priv fn mark_of(m: Message, t: Theme) -> str {
+    if m.kind == "ask" { return "${t.gold}?" }
+    if m.kind == "goal" { return "${t.gold}◇" }
+    if is_result(m) { return "${t.green}✓" }
+    " "
+}
+
+// "opens" shows the selected message in place, for panes too short for a preview.
+pub fn narrow(s: State, history: Vec<Message>, ids: Vec<u64>, w: u64, h: u64, opens: bool, t: Theme) -> Listing {
+    let out = Listing { lines: [], owner: [], from: [], to: [] }
+    let name: u64 = 3
+    for id in ids { name = std.num.max(name, cells(history[id].sender) + cells(history[id].mark)) }
+    name = std.num.min(name, std.num.clamp(w / 5, 8, 11))
+    let timed = w >= 56
+    let col = name + 3
+    let after: u64 = if timed { 6 } else { 1 }
+    let width = std.num.min(w - 1 - col - after, 110)
+    let day = ""
+    let shown = ""
+    for i in 0..ids.len() {
+        let m = history[ids[i]]
+        let active = i == s.selected
+        let fresh = s.seen > 0 && m.id > s.seen
+        if m.day != day {
+            day = m.day.clone()
+            let label = clip(day, w - 4)
+            out.lines.push(" ${t.mute}$label ${t.faint}${fill("─", w - cells(label) - 3)}")
+            out.owner.push(NONE)
+            shown = ""
+        }
+        let time = if m.time == shown { "" } else { m.time.clone() }
+        shown = m.time.clone()
+        let start = out.lines.len()
+        let tint_ = if system(m) { t.mute.clone() } else { hue(t, m.sender) }
+        let bar = if active { "${t.accent}▌${t.reset}" } else { " " }
+        let limit: u64 = if active && opens { std.num.clamp(h / 3, 3, 8) } else { 1 }
+        let sample = said(m, width * 4 * (limit + 1))
+        let more = sample.len() + m.sender.len() + 2 < m.body.trim().len()
+        let base = if system(m) { t.mute.clone() } else if quiet(m) && !active { t.soft.clone() } else { "" }
+        let lead = if m.to == "all" || width < 26 { "" } else { "${t.mute}→ ${clip(m.to, 12)}  ${t.reset}" }
+        let rows = flow(words(sample), vis(lead), width, limit, more, base, t)
+        for j in 0..rows.len() {
+            let gutter = ""
+            if j == 0 {
+                gutter.push("$tint_${pad("${m.sender}${m.mark}", name)} ")
+                gutter.push("${mark_of(m, t)}${t.reset}")
+            }
+            let side = if j == 0 && fresh && !active { "${t.gold}•${t.reset}" } else { bar.clone() }
+            let row = fit("$side${fit(gutter, col, t)}${if j == 0 { lead.clone() } else { "" }}${rows[j]}", w - after, t)
+            row.push(fit(if after == 6 && j == 0 { "${t.mute}$time" } else { "" }, after, t))
+            out.lines.push(row)
+        }
+        out.from.push(start)
+        for _ in out.owner.len()..out.lines.len() { out.owner.push(i) }
+        out.to.push(out.lines.len())
+    }
+    out
+}

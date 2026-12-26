@@ -1,0 +1,260 @@
+namespace trochia.board
+
+// Finds code, paths, commands and verdicts in plain message text, and lays it out in styled rows.
+pub const PLAIN: u64 = 0
+pub const CODE: u64 = 1
+pub const PATH: u64 = 2
+pub const GOOD: u64 = 3
+pub const BAD: u64 = 4
+pub const REF: u64 = 5
+
+pub struct Word {
+    pub lead: str
+    pub core: str
+    pub tail: str
+    pub tone: u64
+}
+
+priv fn lower(b: u8) -> bool { b >= 97 && b <= 122 }
+priv fn upper(b: u8) -> bool { b >= 65 && b <= 90 }
+priv fn digit(b: u8) -> bool { b >= 48 && b <= 57 }
+priv fn alnum(b: u8) -> bool { lower(b) || upper(b) || digit(b) }
+
+priv fn number(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if !digit(s.byte(i)) { return false } }
+    true
+}
+
+// render.blood, app.tsx:42, Cargo.toml
+priv fn filename(s: str) -> bool {
+    let name = s.split(":")[0]
+    let parts = name.split(".")
+    if parts.len() < 2 || name.len() < 4 { return false }
+    let ends: Vec<str> = ["blood", "py", "rs", "ts", "tsx", "js", "jsx", "mjs", "go", "c", "h", "cc", "cpp", "hpp", "m", "mm", "swift", "zig", "rb", "java", "kt", "lua", "sh", "zsh", "json", "jsonl", "toml", "yaml", "yml", "lock", "md", "txt", "html", "css", "svg", "png", "jpg", "webp", "gif", "mp4", "wav", "pdf", "csv", "sql", "db", "log", "env", "patch", "diff", "tla", "cfg", "ini", "metal", "wasm"]
+    ends.contains(parts[parts.len() - 1])
+}
+
+priv fn pathish(s: str) -> bool {
+    if s.contains("://") { return true }
+    if s.len() < 3 { return false }
+    let slash = s.contains("/")
+    if slash && (s.starts_with("~/") || s.starts_with("./") || s.starts_with("../")) { return true }
+    if s.starts_with("/") { return lower(s.byte(1)) || upper(s.byte(1)) || s.byte(1) == 46 }
+    if filename(s) { return true }
+    // "draw/restore" is prose. "src/board/" and "feat/new-board" are not.
+    slash && !s.contains("=") && alnum(s.byte(0)) && (s.ends_with("/") || s.contains("-") || s.contains("_") || s.contains("."))
+}
+
+priv fn flag(s: str) -> bool {
+    if s.starts_with("--") { return s.len() > 3 && lower(s.byte(2)) }
+    s.len() >= 2 && s.len() <= 3 && s.byte(0) == 45 && (lower(s.byte(1)) || upper(s.byte(1)))
+}
+
+priv fn hash(s: str) -> bool {
+    if s.len() < 7 || s.len() > 40 { return false }
+    let digits = false
+    let letters = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if digit(b) { digits = true } else if b >= 97 && b <= 102 { letters = true } else { return false }
+    }
+    digits && letters
+}
+
+priv fn codeish(s: str) -> bool {
+    if flag(s) || hash(s) || s.contains("()") || s.contains("::") { return true }
+    for i in 1..s.len() {
+        if i + 1 >= s.len() { break }
+        let a = s.byte(i - 1)
+        let b = s.byte(i)
+        let c = s.byte(i + 1)
+        if (b == 95 || b == 61 || b == 40) && alnum(a) && (alnum(c) || c == 34 || c == 39) { return true }
+        // camelCase, but not macOS or iPhone.
+        if i >= 2 && lower(s.byte(0)) && lower(a) && upper(b) && lower(c) { return true }
+    }
+    false
+}
+
+pub fn tone_of(core: str) -> u64 {
+    if core.len() < 2 { return PLAIN }
+    if core.starts_with("#") && number(core[1..core.len()]) { return REF }
+    if core == "passed" || core == "PASS" || core == "PASSED" { return GOOD }
+    if core == "failed" || core == "FAIL" || core == "FAILED" { return BAD }
+    if pathish(core) { return PATH }
+    if codeish(core) { return CODE }
+    PLAIN
+}
+
+// Split quotes, brackets and punctuation from the part worth coloring.
+pub fn word(raw: str) -> Word {
+    let from: u64 = 0
+    let to = raw.len()
+    while from < to {
+        let b = raw.byte(from)
+        if b == 40 || b == 91 || b == 34 || b == 39 || b == 96 { from += 1 } else { break }
+    }
+    while to > from {
+        let b = raw.byte(to - 1)
+        let closes = b == 41 && !raw[from..to].contains("(")
+        if closes || b == 44 || b == 46 || b == 59 || b == 58 || b == 93 || b == 34 || b == 39 || b == 96 || b == 33 || b == 63 { to -= 1 } else { break }
+    }
+    Word { lead: raw[0..from].clone(), core: raw[from..to].clone(), tail: raw[to..raw.len()].clone(), tone: tone_of(raw[from..to]) }
+}
+
+priv fn tool(s: str) -> bool {
+    let names: Vec<str> = ["blood", "git", "gh", "npm", "npx", "pnpm", "yarn", "bun", "node", "deno", "cargo", "rustc", "go", "python", "python3", "uv", "pip", "pytest", "make", "cmake", "just", "zig", "swift", "xcodebuild", "docker", "curl", "ssh", "rg", "grep", "sed", "sh", "bash", "zsh", "trochia", "rex", "sqlite3", "ffmpeg"]
+    if names.contains(s) { return true }
+    // ~/.blood/bin/blood
+    let parts = s.split("/")
+    parts.len() > 1 && names.contains(parts[parts.len() - 1])
+}
+
+priv fn verb(s: str) -> bool {
+    let names: Vec<str> = ["test", "build", "check", "run", "install", "add", "commit", "push", "pull", "diff", "status", "log", "fmt", "lint", "clippy", "rebase", "merge", "checkout", "switch", "worktree", "fetch", "clone", "pkg", "exec", "tag", "release", "pr"]
+    names.contains(s)
+}
+
+// A tool name followed by a flag, file or known verb starts a command. It runs to the next punctuation.
+priv fn commands(mut out: Vec<Word>) {
+    let i: u64 = 0
+    while i < out.len() {
+        let start = i
+        i += 1
+        if !tool(out[start].core) || !out[start].tail.is_empty() || start + 1 >= out.len() { continue }
+        let next = out[start + 1].core.clone()
+        if !(flag(next) || verb(next) || filename(next)) { continue }
+        let end = start
+        let j = start + 1
+        let gap: u64 = 0
+        while j < out.len() && gap < 3 {
+            let w = out[j]
+            if w.core.is_empty() || w.core == "->" || w.core == "&&" { break }
+            if flag(w.core) || pathish(w.core) || codeish(w.core) || (j == start + 1 && verb(w.core)) || (j > start + 1 && flag(out[j - 1].core)) { end = j; gap = 0 } else { gap += 1 }
+            if !w.tail.is_empty() { break }
+            j += 1
+        }
+        for k in start..end + 1 { out[k].tone = CODE }
+        i = end + 1
+    }
+}
+
+pub fn words(text: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let ticks: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == 96 { ticks += 1 } }
+    let quoted = false
+    for raw in std.text.split_whitespace(clean(text)) {
+        let count: u64 = 0
+        for i in 0..raw.len() { if raw.byte(i) == 96 { count += 1 } }
+        let w = word(raw)
+        if ticks % 2 == 0 && ticks > 0 && (quoted || count > 0) {
+            // Color replaces the backticks.
+            w.lead = w.lead.replace("`", "")
+            w.core = w.core.replace("`", "")
+            w.tail = w.tail.replace("`", "")
+            if w.tone == PLAIN || w.tone == GOOD || w.tone == BAD { w.tone = CODE }
+            if count % 2 == 1 { quoted = !quoted }
+        }
+        out.push(move w)
+    }
+    for i in 0..out.len() {
+        if out[i].tone == BAD && i > 0 && (out[i - 1].core == "0" || out[i - 1].core == "no") { out[i].tone = PLAIN }
+        // "8 tests passed" reads as one result.
+        if out[i].tone == GOOD || out[i].tone == BAD {
+            let tone = out[i].tone
+            let back: u64 = 1
+            while back <= 4 && back <= i && out[i - back].tail.is_empty() {
+                if number(out[i - back].core) { for k in i - back..i { out[k].tone = tone }; break }
+                back += 1
+            }
+        }
+    }
+    commands(mut out)
+    out
+}
+
+/// One word in its color. "base" is the ink of the text around it.
+pub fn paint(w: Word, base: str, t: Theme) -> str {
+    if w.tone == PLAIN { return "${w.lead}${w.core}${w.tail}" }
+    let core = w.core.clone()
+    let look = t.code.clone()
+    if w.tone == PATH {
+        look = t.path.clone()
+        // The file name matters more than the folders above it.
+        let cut: u64 = 0
+        if !core.contains("://") { for i in 0..core.len() { if core.byte(i) == 47 && i + 1 < core.len() { cut = i + 1 } } }
+        if cut > 0 { core = "${t.soft}${w.core[0..cut]}${t.path}${w.core[cut..w.core.len()]}" }
+    }
+    else if w.tone == GOOD { look = t.green.clone() }
+    else if w.tone == BAD { look = t.red.clone() }
+    else if w.tone == REF { look = t.accent.clone() }
+    "${w.lead}$look$core${t.reset}$base${w.tail}"
+}
+
+priv fn size(w: Word) -> u64 { cells(w.lead) + cells(w.core) + cells(w.tail) }
+
+/// Lay words out in at most "limit" rows. "taken" cells of the first row are already used.
+/// Text that does not fit ends at a sentence when one is near.
+pub fn flow(list: Vec<Word>, taken: u64, width: u64, limit: u64, more: bool, base: str, t: Theme) -> Vec<str> {
+    // Split words longer than a row.
+    let all: Vec<Word> = []
+    for w in list {
+        if size(w) <= width { all.push(w.clone()); continue }
+        for piece in wrap("${w.lead}${w.core}${w.tail}", width) { all.push(Word { lead: "", core: piece.clone(), tail: "", tone: if w.tone == PATH { CODE } else { w.tone } }) }
+    }
+    let row_of: Vec<u64> = []
+    let used = taken
+    let row: u64 = 0
+    let begun = taken > 0
+    let last: u64 = 0
+    for w in all {
+        let n = size(w)
+        if begun && used + (if used == taken && row == 0 { 0 } else { 1 }) + n > width { row += 1; used = 0 }
+        used += n + (if used == 0 || (row == 0 && used == taken) { 0 } else { 1 })
+        begun = true
+        row_of.push(row)
+        if row < limit { last = row_of.len() }
+    }
+    let cut = last < all.len() || more
+    if cut && last > 0 {
+        let stop = last
+        let least = last * 3 / 5
+        while stop > least && !(all[stop - 1].tail.contains(".") || all[stop - 1].tail.contains(";")) { stop -= 1 }
+        if stop > least { last = stop }
+        else {
+            // Leave room for the ellipsis.
+            let final_ = row_of[last - 1]
+            let n: u64 = if final_ == 0 { taken + 1 } else { 1 }
+            for i in 0..last { if row_of[i] == final_ { n += size(all[i]) + 1 } }
+            if n > width && last > 1 { last -= 1 }
+        }
+    }
+    // A single row uses its whole width: show the start of a long next word.
+    let part = ""
+    if cut && limit == 1 && last > 0 && last < all.len() && !(all[last - 1].tail.contains(".") || all[last - 1].tail.contains(";")) {
+        let n = taken
+        for i in 0..last { n += size(all[i]) + 1 }
+        if n + 8 <= width && size(all[last]) > width - n { part = clip("${all[last].lead}${all[last].core}${all[last].tail}", width - n) }
+    }
+    let out: Vec<str> = [base.clone()]
+    let first = true
+    for i in 0..last {
+        while out.len() <= row_of[i] { out.push(base.clone()); first = true }
+        let at = out.len() - 1
+        // Keep the color across the space inside a command.
+        if !first { out[at].push(" ") }
+        out[at].push(paint(all[i], base, t))
+        first = false
+    }
+    let at = out.len() - 1
+    if !part.is_empty() { out[at].push(" ${paint(Word { lead: "", core: part.clone(), tail: "", tone: all[last].tone }, base, t)}") }
+    else if cut {
+        let filled = vis(out[at]) + (if at == 0 { taken } else { 0 })
+        let room = if filled < width { width - filled } else { 0 }
+        let gap = last > 0 && !all[last - 1].tail.is_empty() && room > 1
+        if room > 0 { out[at].push("${t.mute}${if gap { " …" } else { "…" }}") }
+    }
+    for i in 0..out.len() { out[i].push(t.reset) }
+    out
+}

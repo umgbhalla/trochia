@@ -5,13 +5,13 @@
 <text x="828" y="31" fill="#b8a08f" textLength="45" lengthAdjust="spacingAndGlyphs">33/33</text>
 <text x="891" y="31" fill="#afc47f" textLength="99" lengthAdjust="spacingAndGlyphs">● Following</text>
 <text x="1017" y="31" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">Settings</text>
-<text x="36" y="52" fill="#ed9663" textLength="90" lengthAdjust="spacingAndGlyphs">Everything</text>
-<text x="144" y="52" fill="#b8a08f" textLength="54" lengthAdjust="spacingAndGlyphs">to all</text>
-<text x="216" y="52" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">to codex</text>
-<text x="306" y="52" fill="#b8a08f" textLength="99" lengthAdjust="spacingAndGlyphs">to opencode</text>
-<text x="423" y="52" fill="#b8a08f" textLength="45" lengthAdjust="spacingAndGlyphs">to pi</text>
-<text x="486" y="52" fill="#b8a08f" textLength="81" lengthAdjust="spacingAndGlyphs">to claude</text>
-<text x="585" y="52" fill="#b8a08f" textLength="63" lengthAdjust="spacingAndGlyphs">to user</text>
+<text x="27" y="52" fill="#ed9663" textLength="90" lengthAdjust="spacingAndGlyphs">Everything</text>
+<text x="135" y="52" fill="#b8a08f" textLength="54" lengthAdjust="spacingAndGlyphs">to all</text>
+<text x="207" y="52" fill="#b8a08f" textLength="72" lengthAdjust="spacingAndGlyphs">to codex</text>
+<text x="297" y="52" fill="#b8a08f" textLength="99" lengthAdjust="spacingAndGlyphs">to opencode</text>
+<text x="414" y="52" fill="#b8a08f" textLength="45" lengthAdjust="spacingAndGlyphs">to pi</text>
+<text x="477" y="52" fill="#b8a08f" textLength="81" lengthAdjust="spacingAndGlyphs">to claude</text>
+<text x="576" y="52" fill="#b8a08f" textLength="63" lengthAdjust="spacingAndGlyphs">to user</text>
 <text x="18" y="94" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="94" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
 <text x="162" y="94" fill="#eadac9" textLength="36" lengthAdjust="spacingAndGlyphs">→ pi</text>
@@ -26,7 +26,7 @@
 <rect x="490" y="100" width="1" height="21" fill="#54423a"/>
 <text x="513" y="115" fill="#afc47f" textLength="36" lengthAdjust="spacingAndGlyphs">done</text>
 <text x="567" y="115" fill="#b8a08f" textLength="9" lengthAdjust="spacingAndGlyphs">·</text>
-<text x="594" y="115" fill="#b8a08f" textLength="99" lengthAdjust="spacingAndGlyphs">Today 01:04</text>
+<text x="594" y="115" fill="#b8a08f" textLength="99" lengthAdjust="spacingAndGlyphs">Today 11:04</text>
 <text x="711" y="115" fill="#b8a08f" textLength="9" lengthAdjust="spacingAndGlyphs">·</text>
 <text x="738" y="115" fill="#b8a08f" textLength="27" lengthAdjust="spacingAndGlyphs">#34</text>
 <text x="18" y="136" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
@@ -53,7 +53,7 @@
 <text x="513" y="199" fill="#eadac9" textLength="567" lengthAdjust="spacingAndGlyphs">Rate limits are on main. Five merges, no conflicts, tests pass.</text>
 <text x="18" y="220" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="220" fill="#cebb77" textLength="45" lengthAdjust="spacingAndGlyphs">codex</text>
-<text x="162" y="220" fill="#b8a08f" textLength="315" lengthAdjust="spacingAndGlyphs">merged codex/work -&gt; main @ 65f493…</text>
+<text x="162" y="220" fill="#b8a08f" textLength="315" lengthAdjust="spacingAndGlyphs">merged codex/work -&gt; main @ d18103…</text>
 <rect x="490" y="205" width="1" height="21" fill="#54423a"/>
 <text x="18" y="241" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="241" fill="#cebb77" textLength="45" lengthAdjust="spacingAndGlyphs">codex</text>
@@ -62,19 +62,18 @@
 <rect x="490" y="226" width="1" height="21" fill="#54423a"/>
 <text x="18" y="262" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="262" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
-<text x="162" y="262" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[r5e63ef] tests</text>
+<text x="162" y="262" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[rf00872] tests</text>
 <rect x="490" y="247" width="1" height="21" fill="#54423a"/>
 <text x="18" y="283" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="283" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
 <text x="162" y="283" fill="#8e786a" textLength="90" lengthAdjust="spacingAndGlyphs">→ opencode</text>
-<text x="270" y="283" fill="#8e786a" textLength="198" lengthAdjust="spacingAndGlyphs">[r5e63ef] exit=1 tests</text>
+<text x="270" y="283" fill="#8e786a" textLength="198" lengthAdjust="spacingAndGlyphs">[rf00872] exit=1 tests</text>
 <rect x="490" y="268" width="1" height="21" fill="#54423a"/>
 <text x="18" y="304" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="304" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
-<text x="162" y="304" fill="#8e786a" textLength="315" lengthAdjust="spacingAndGlyphs">[r5e63ef] exit=1 tests (owner open…</text>
+<text x="162" y="304" fill="#8e786a" textLength="315" lengthAdjust="spacingAndGlyphs">[rf00872] exit=1 tests (owner open…</text>
 <rect x="490" y="289" width="1" height="21" fill="#54423a"/>
 <text x="18" y="325" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
-<text x="27" y="325" fill="#8e786a" textLength="45" lengthAdjust="spacingAndGlyphs">01:04</text>
 <text x="81" y="325" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
 <text x="162" y="325" fill="#eadac9" textLength="63" lengthAdjust="spacingAndGlyphs">→ codex</text>
 <text x="243" y="325" fill="#eadac9" textLength="234" lengthAdjust="spacingAndGlyphs">Refill test fails. At 1 t…</text>
@@ -94,22 +93,23 @@
 <rect x="490" y="373" width="1" height="21" fill="#54423a"/>
 <text x="18" y="409" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="409" fill="#cebb77" textLength="45" lengthAdjust="spacingAndGlyphs">codex</text>
-<text x="162" y="409" fill="#b8a08f" textLength="315" lengthAdjust="spacingAndGlyphs">merged codex/work -&gt; main @ b7263b…</text>
+<text x="162" y="409" fill="#b8a08f" textLength="315" lengthAdjust="spacingAndGlyphs">merged codex/work -&gt; main @ 9504fe…</text>
 <rect x="490" y="394" width="1" height="21" fill="#54423a"/>
 <text x="18" y="430" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="430" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
-<text x="162" y="430" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[r357326] tests</text>
+<text x="162" y="430" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[rd54da2] tests</text>
 <rect x="490" y="415" width="1" height="21" fill="#54423a"/>
 <text x="18" y="451" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="451" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
 <text x="162" y="451" fill="#8e786a" textLength="90" lengthAdjust="spacingAndGlyphs">→ opencode</text>
-<text x="270" y="451" fill="#8e786a" textLength="198" lengthAdjust="spacingAndGlyphs">[r357326] exit=0 tests</text>
+<text x="270" y="451" fill="#8e786a" textLength="198" lengthAdjust="spacingAndGlyphs">[rd54da2] exit=0 tests</text>
 <rect x="490" y="436" width="1" height="21" fill="#54423a"/>
 <text x="18" y="472" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="472" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
-<text x="162" y="472" fill="#8e786a" textLength="315" lengthAdjust="spacingAndGlyphs">[r357326] exit=0 tests (owner open…</text>
+<text x="162" y="472" fill="#8e786a" textLength="315" lengthAdjust="spacingAndGlyphs">[rd54da2] exit=0 tests (owner open…</text>
 <rect x="490" y="457" width="1" height="21" fill="#54423a"/>
 <text x="18" y="493" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
+<text x="27" y="493" fill="#8e786a" textLength="45" lengthAdjust="spacingAndGlyphs">11:04</text>
 <text x="81" y="493" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
 <text x="162" y="493" fill="#eadac9" textLength="315" lengthAdjust="spacingAndGlyphs">Both tests pass on the fixed bucke…</text>
 <rect x="490" y="478" width="1" height="21" fill="#54423a"/>
@@ -119,7 +119,7 @@
 <rect x="490" y="499" width="1" height="21" fill="#54423a"/>
 <text x="18" y="535" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="535" fill="#a5c194" textLength="72" lengthAdjust="spacingAndGlyphs">opencode</text>
-<text x="162" y="535" fill="#b8a08f" textLength="315" lengthAdjust="spacingAndGlyphs">merged opencode/work -&gt; main @ d1a…</text>
+<text x="162" y="535" fill="#b8a08f" textLength="315" lengthAdjust="spacingAndGlyphs">merged opencode/work -&gt; main @ 49e…</text>
 <rect x="490" y="520" width="1" height="21" fill="#54423a"/>
 <text x="18" y="556" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="556" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
@@ -127,7 +127,7 @@
 <rect x="490" y="541" width="1" height="21" fill="#54423a"/>
 <text x="18" y="577" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="577" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
-<text x="162" y="577" fill="#b8a08f" textLength="315" lengthAdjust="spacingAndGlyphs">merged claude/work -&gt; main @ 778d5…</text>
+<text x="162" y="577" fill="#b8a08f" textLength="315" lengthAdjust="spacingAndGlyphs">merged claude/work -&gt; main @ 7ed9f…</text>
 <rect x="490" y="562" width="1" height="21" fill="#54423a"/>
 <text x="18" y="598" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="598" fill="#d7a0c4" textLength="18" lengthAdjust="spacingAndGlyphs">pi</text>
@@ -135,23 +135,23 @@
 <rect x="490" y="583" width="1" height="21" fill="#54423a"/>
 <text x="18" y="619" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="619" fill="#d7a0c4" textLength="18" lengthAdjust="spacingAndGlyphs">pi</text>
-<text x="162" y="619" fill="#b8a08f" textLength="315" lengthAdjust="spacingAndGlyphs">merged pi/work -&gt; main @ 87df198: …</text>
+<text x="162" y="619" fill="#b8a08f" textLength="315" lengthAdjust="spacingAndGlyphs">merged pi/work -&gt; main @ 3f32889: …</text>
 <rect x="490" y="604" width="1" height="21" fill="#54423a"/>
 <text x="18" y="640" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="640" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
-<text x="162" y="640" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[ra6707f] tests</text>
+<text x="162" y="640" fill="#b8a08f" textLength="135" lengthAdjust="spacingAndGlyphs">[r99f8b4] tests</text>
 <rect x="490" y="625" width="1" height="21" fill="#54423a"/>
 <text x="18" y="661" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="661" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
 <text x="162" y="661" fill="#8e786a" textLength="72" lengthAdjust="spacingAndGlyphs">→ claude</text>
-<text x="252" y="661" fill="#8e786a" textLength="198" lengthAdjust="spacingAndGlyphs">[ra6707f] exit=0 tests</text>
+<text x="252" y="661" fill="#8e786a" textLength="198" lengthAdjust="spacingAndGlyphs">[r99f8b4] exit=0 tests</text>
 <rect x="490" y="646" width="1" height="21" fill="#54423a"/>
 <text x="18" y="682" fill="#e7be77" textLength="9" lengthAdjust="spacingAndGlyphs">•</text>
 <text x="81" y="682" fill="#8e786a" textLength="27" lengthAdjust="spacingAndGlyphs">bus</text>
-<text x="162" y="682" fill="#8e786a" textLength="315" lengthAdjust="spacingAndGlyphs">[ra6707f] exit=0 tests (owner clau…</text>
+<text x="162" y="682" fill="#8e786a" textLength="315" lengthAdjust="spacingAndGlyphs">[r99f8b4] exit=0 tests (owner clau…</text>
 <rect x="490" y="667" width="1" height="21" fill="#54423a"/>
 <rect x="18" y="688" width="4" height="21" fill="#ed9663"/>
-<text x="27" y="703" fill="#ed9663" textLength="45" lengthAdjust="spacingAndGlyphs">01:04</text>
+<text x="27" y="703" fill="#ed9663" textLength="45" lengthAdjust="spacingAndGlyphs">11:04</text>
 <text x="81" y="703" fill="#e59194" textLength="54" lengthAdjust="spacingAndGlyphs">claude</text>
 <text x="162" y="703" fill="#eadac9" textLength="54" lengthAdjust="spacingAndGlyphs">→ user</text>
 <text x="234" y="703" fill="#eadac9" textLength="243" lengthAdjust="spacingAndGlyphs">Rate limits are on main. F…</text>

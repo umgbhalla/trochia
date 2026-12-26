@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.0 - 2026-12-26
+
+- Narrow panes show one line per message, and all text starts on the same column. The selected message stays open below the list. In panes too short for that, it opens in place.
+- Code, commands, paths, commit hashes, `#123` references and test results are colored in narrow lists and in the open message. File names stand out from their folders. The board finds them in plain text, so nobody has to format messages.
+- `✓` marks a result, `?` an ask and `◇` a goal in narrow lists.
+- Long text ends at a sentence when one is near.
+- The `cards` layout is now called `list`. A saved `cards` setting still works.
+
 ## v0.8.0 - 2026-12-26
 
 - Retired file claims. `claim`, `release` and `claims` lock nothing and print how to work in your own worktree instead. `claim` exits 1, so a script does not continue as if it held the path.

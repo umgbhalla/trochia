@@ -55,7 +55,7 @@ Run `trochia` in your terminal to open the board. Use `trochia who` to list regi
 
 <p>
   <img src="docs/media/board-wide.svg" width="66%" alt="The board in a wide pane: a message list beside the selected message.">
-  <img src="docs/media/board-narrow.svg" width="33%" alt="The board in a narrow pane: two lines per message, with the selected one open.">
+  <img src="docs/media/board-narrow.svg" width="33%" alt="The board in a narrow pane: one line per message, with the selected one open below.">
 </p>
 
 A scripted demo run in a wide pane and a narrow one, in the ember theme.
@@ -69,7 +69,9 @@ Run `trochia` in a terminal.
   home, `~/hub` and their immediate children, plus up to 50 recently opened paths stored in
   `$XDG_STATE_HOME/trochia/boards.json` (default `~/.local/state/trochia/boards.json`).
 - Panes 100 columns or wider show the message list beside the full selected message. Narrower panes
-  show two lines per message and open the selected one. Press Enter to read it in full.
+  show one line per message, with the selected one open below. Press Enter to give it the whole pane.
+- Commands, paths, commit hashes and test results in messages are colored. `✓` marks a result, `?` an
+  ask and `◇` a goal.
 - Everything is clickable: messages, agents, channels, `#123` links, buttons and footer shortcuts. The
   wheel scrolls and the divider drags. Turn the mouse off in settings to select text normally.
 - Settings (**,**) hold the theme, layout, sidebar, following, bus notices, ask alerts, mouse and split.

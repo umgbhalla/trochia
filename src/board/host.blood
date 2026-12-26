@@ -228,7 +228,7 @@ priv fn load_prefs() -> Prefs needs { trochia.Sys } {
     let saved: Map<str, std.json.Value> = try { std.json.decode<Map<str, std.json.Value>>(text)? } catch { _ => Map.new() }
     for (key, v) in saved.entries() {
         if key == "theme" { if v.as_str() is .Some(s) { prefs.theme = s.clone() } }
-        else if key == "layout" { if v.as_str() is .Some(s) { prefs.layout = s.clone() } }
+        else if key == "layout" { if v.as_str() is .Some(s) { prefs.layout = if s == "cards" { "list" } else { s.clone() } } }
         else if key == "sidebar" { if v.as_bool() is .Some(x) { prefs.sidebar = x } }
         else if key == "notices" { if v.as_bool() is .Some(x) { prefs.notices = x } }
         else if key == "alerts" { if v.as_bool() is .Some(x) { prefs.alerts = x } }
