@@ -74,12 +74,6 @@ pub fn said(m: Message, n: u64) -> str {
     if text.len() > own + 1 && text.starts_with(m.sender) && text.byte(own) == 58 { text[own + 1..text.len()].trim() } else { text }
 }
 
-priv fn summary(m: Message) -> str {
-    let first = ""
-    for line in said(m, 600).split("\n") { if first.is_empty() { first = line.trim() } }
-    if m.to == "all" { first } else { "→ ${m.to}  $first" }
-}
-
 priv fn divider(day: str, w: u64, t: Theme) -> str {
     let label = clip(day, w - 6)
     "${t.faint} ── ${t.soft}$label${t.faint} ${fill("─", w - cells(label) - 6)}"
@@ -87,13 +81,20 @@ priv fn divider(day: str, w: u64, t: Theme) -> str {
 
 priv fn compact(m: Message, w: u64, name: u64, active: bool, fresh: bool, same: bool, t: Theme) -> str {
     let who = pad("${m.sender}${m.mark}", name)
-    let kind = if w >= 60 { pad(if quiet(m) || m.kind == "chat" { "" } else { m.kind }, 8) } else { "" }
-    let text = pad(summary(m), w - 9 - name - cells(kind))
+    let kind = if w >= 60 { pad(if quiet(m) || m.kind == "chat" { "" } else { m.kind }, 9) } else { "" }
+    // The recipient, then the first words that fit, with code and paths in their own ink.
+    let width = w - 9 - name - cells(kind)
+    let lead = if m.to == "all" { "" } else { "${t.mute}→ ${clip(m.to, width / 3)}  ${t.reset}" }
+    let sample = said(m, width * 2)
+    let more = sample.len() + m.sender.len() + 2 < m.body.trim().len()
+    let base = if system(m) { t.mute.clone() } else if quiet(m) && !active { t.soft.clone() } else { "" }
+    let rows = flow(words(sample), vis(lead), width, 1, more, base, t)
+    let text = fit("$lead${rows[0]}", width, t)
     let bar = if active { "${t.accent}▌" } else if fresh { "${t.gold}•" } else { " " }
     let time = if same && !active { "     " } else { pad(m.time, 5) }
     let ink = if active { t.accent.clone() } else { t.mute.clone() }
     if system(m) { return "${t.reset}$bar$ink$time ${t.mute}$who $kind$text ${t.reset}" }
-    "${t.reset}$bar$ink$time ${hue(t, m.sender)}$who${t.reset} ${tint(t, m.kind)}$kind${if quiet(m) && !active { t.soft.clone() } else { t.reset.clone() }}$text "
+    "${t.reset}$bar$ink$time ${hue(t, m.sender)}$who${t.reset} ${tint(t, m.kind)}$kind$text "
 }
 
 priv fn listing(s: State, history: Vec<Message>, ids: Vec<u64>, w: u64, h: u64, wide: bool, opens: bool, t: Theme) -> Listing {

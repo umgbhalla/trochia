@@ -170,6 +170,8 @@ pub fn words(text: str) -> Vec<Word> {
             }
         }
     }
+    // "main @ 7631319": a commit hash can be all digits.
+    for i in 1..out.len() { if out[i - 1].core == "@" && out[i].tone == PLAIN && out[i].core.len() >= 7 && number(out[i].core) { out[i].tone = CODE } }
     commands(mut out)
     out
 }

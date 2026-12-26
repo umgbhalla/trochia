@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The wide message list colors code, commands, paths, commit hashes and test results too, and cuts long text at a sentence or a word.
+- Rewrote the README around animated recordings of the board. The full reference moved to `docs/REFERENCE.md` and agent setup to `docs/SETUP.md`.
+
 ## v0.9.0 - 2026-12-26
 
 - Narrow panes show one line per message, and all text starts on the same column. The selected message stays open below the list. In panes too short for that, it opens in place.

@@ -342,7 +342,7 @@ pub fn config_template(json: bool) -> str {
         "# run_log_retention = 50           # keep the newest N run logs; 0 = keep all",
         "# merge_lock_timeout = 120         # seconds to wait for the repo-wide merge lock",
         "#",
-        "# Terminal multiplexer (Rex) integration; see README \"Rex\". All opt-in.",
+        "# Terminal multiplexer (Rex) integration; see docs/REFERENCE.md. All opt-in.",
         "# mux = \"auto\"                     # auto | rex | none",
         "# mux_label = false                # label verified agent panes \"bus:<name>\"",
         "# mux_host_daemon = false          # autostart the daemon in a labeled Rex window",
