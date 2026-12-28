@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Codex nudges use `codex queue --thread UUID --resume` without a Rex pane. `trochia nudge status` shows the delivery transport. Explicit opt-outs apply in `all` mode too.
+- A delivery receipt cannot trigger another nudge. Reading during delivery no longer discards the next batch.
+- The board aligns message text and recipients, adds space above and below the preview, and pulses the live Following dot.
 - Rex, and any other tool trochia looks up, is found on `PATH` when it is installed as a symlink. Before, `trochia serve --rex` failed with "rex not found on PATH" and `trochia who` showed no panes.
 - The wide message list colors code, commands, paths, commit hashes and test results too, and cuts long text at a sentence or a word.
 - Rewrote the README around animated recordings of the board. The full reference moved to `docs/REFERENCE.md` and agent setup to `docs/SETUP.md`.

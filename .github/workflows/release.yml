@@ -1,0 +1,64 @@
+name: Release binaries
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            runner: macos-15
+            digest: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+          - target: linux-x86_64
+            runner: ubuntu-24.04
+            digest: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            digest: d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      TARGET: ${{ matrix.target }}
+      BLOOD_CPU: generic
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-$TARGET.tar.gz"
+          echo "${{ matrix.digest }}  blood.tar.gz" | shasum -a 256 -c -
+          mkdir compiler
+          tar -xzf blood.tar.gz -C compiler
+          echo "$PWD/compiler" >> "$GITHUB_PATH"
+      - name: Build and exercise the native CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood --version
+          blood pkg fetch
+          blood check
+          blood test
+          blood build trochia.main --release -o trochia
+          version=$(sed -n 's/.*version: "\([^"]*\)".*/\1/p' package.blood)
+          test "$(./trochia --version)" = "trochiá $version"
+          tests/codex-queue.sh
+          if [ -x tests/update.sh ]; then tests/update.sh; fi
+          mkdir dist
+          cp trochia "dist/trochia-v$version-$TARGET"
+          cd dist
+          shasum -a 256 trochia-* > "$TARGET.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
