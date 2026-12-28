@@ -7,9 +7,11 @@ pub struct NudgeJob {
     pub agent_pid: i64
     pub client: str
     pub text: str
+    pub thread: Option<str> = .None
+    pub agent_start: Option<str> = .None
 }
 
-/// `result`: sent, pasted or skip. `retry_ms` is `None` when there is nothing to retry.
+/// `result`: queued, sent, pasted or skip. `retry_ms` is `None` when there is nothing to retry.
 @derive(std.Json)
 pub struct NudgeDone {
     pub result: str
@@ -80,6 +82,8 @@ priv fn Nudger.schedule(mut n: Nudger, name: str, at: i64) {
 
 /// Queues a notice for each recipient of `m` that qualifies.
 pub fn Nudger.on_message(mut n: Nudger, c: Ctx, m: Message, sessions: Vec<Session>) needs { Sys } {
+    // The daemon reports delivery as a broadcast. Never wake up on its own receipts.
+    if m.sender == "bus" && m.kind == "status" { return }
     let mode = c.cfg.nudge.clone()
     if mode.is_empty() || mode == "off" || !nudge_has(c.cfg.nudge_kinds, m.kind) { return }
     let names: Vec<str> = []
@@ -157,10 +161,9 @@ priv fn Nudger.attempt(mut n: Nudger, c: Ctx, name: str, sessions: Vec<Session>,
         let _ = n.pend.remove(name)
         return
     }
-    let pane = sessions[at].pane.clone() ?? Pane {}
-    let client = sessions[at].client.clone()
-    // Not opted in or no verified pane: the agent reads on its own. An open `wait` already wakes it.
-    if !nudge_allowed(c, sessions[at]) || !pane.verified || pane.mux != "rex" || client is .None || nudge_has(waiting, name) {
+    let s = sessions[at].clone()
+    let route = nudge_route(s)
+    if !nudge_allowed(c, s) || route == "none" || nudge_has(waiting, name) {
         let _ = n.pend.remove(name)
         return
     }
@@ -187,7 +190,12 @@ priv fn Nudger.attempt(mut n: Nudger, c: Ctx, name: str, sessions: Vec<Session>,
         n.schedule(name, mono_ms() + gap)
         return
     }
-    let job = NudgeJob { pane: pane, agent_pid: sessions[at].agent_pid ?? 0, client: client ?? "", text: nudge_text(c, name, p) }
+    let job = NudgeJob {
+        pane: s.pane ?? Pane {}, agent_pid: s.agent_pid ?? 0, client: s.client ?? "",
+        thread: if route == "codex-queue" { s.sid.clone() } else { .None },
+        agent_start: s.agent_start.clone(),
+        text: if route == "codex-queue" { "" } else { nudge_text(c, name, p) },
+    }
     try {
         let kid = Kid.start(daemon_argv(c, ["_nudge", std.json.encode(job)]), "", [], "", false)?
         n.helpers.push_linear(NudgeHelper { name: name.clone(), n: p.n, open: true, kid: move kid, out: std.bytes.Bytes.new() })
@@ -217,32 +225,36 @@ priv fn Nudger.collect(mut n: Nudger, mut posts: Vec<str>) needs { Sys } {
         }
         let _ = nudge_drain(mut n.helpers[i].kid, mut n.helpers[i].out)
         if n.helpers.try_remove(i) is .Some(helper) {
-            let NudgeHelper { name, n: count, kid, out, .. } = move helper
+            let NudgeHelper { name, n: count, kid, out, open } = move helper
             Kid.end(move kid)
-            n.finish(name, count, std.text.from_utf8_lossy(out.view_of()), mut posts)
+            n.finish(name, count, open, std.text.from_utf8_lossy(out.view_of()), mut posts)
         }
     }
 }
 
-priv fn Nudger.finish(mut n: Nudger, name: str, count: i64, output: str, mut posts: Vec<str>) needs { Sys } {
+priv fn Nudger.finish(mut n: Nudger, name: str, count: i64, open: bool, output: str, mut posts: Vec<str>) needs { Sys } {
+    // A read or opt-out closed this batch. Never clear a newer batch on its behalf.
+    if !open && n.pend.contains(name) { n.schedule(name, mono_ms()) }
     let done: Option<NudgeDone> = try { .Some(std.json.decode<NudgeDone>(output.trim())?) } catch { _ => .None }
     let .Some(d) = done else {
+        if open { let _ = n.pend.remove(name) }
         say("nudge $name: helper failed")
         return
     }
     say("nudge $name: ${d.result} (${d.why})")
-    if d.result == "sent" || d.result == "pasted" {
-        let _ = n.pend.remove(name)
+    if d.result == "queued" || d.result == "sent" || d.result == "pasted" {
+        if open { let _ = n.pend.remove(name) }
         let now = epoch_ms()
         let h = n.history.lookup_str(name) ?? NudgeHistory {}
         h.last = now
         h.hour.push(now)
-        h.sent.push(now)
+        if open { h.sent.push(now) }
         n.history.insert(name.clone(), move h)
         let note = if d.result == "sent" { "" } else { "; ${d.why}" }
         posts.push("nudged $name ($count message(s)$note)")
         return
     }
+    if !open { return }
     let .Some(retry) = d.retry_ms else {
         let _ = n.pend.remove(name)
         return
@@ -336,7 +348,32 @@ pub fn Nudger.stop(move n: Nudger) needs { Sys } {
 
 /// Is this session opted in under the configured mode?
 pub fn nudge_allowed(c: Ctx, s: Session) -> bool {
-    c.cfg.nudge == "all" || (c.cfg.nudge == "optin" && (s.nudge ?? 0) != 0)
+    (c.cfg.nudge == "all" && s.nudge != .Some(0)) || (c.cfg.nudge == "optin" && (s.nudge ?? 0) != 0)
+}
+
+// Codex also accepts session names. Only address an exact, full thread UUID.
+priv fn nudge_uuid(id: str) -> bool {
+    if id.len() != 36 { return false }
+    for i in 0..36 {
+        let b = id.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+        } else if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn nudge_route(s: Session) -> str {
+    if s.client is .None || (s.agent_pid ?? 0) <= 0 { return "none" }
+    if s.client == .Some("codex") && s.sid is .Some(id) {
+        if nudge_uuid(id) && s.agent_start is .Some(_) { return "codex-queue" }
+        // A shared server's pane might belong to a different thread.
+        return "none"
+    }
+    if s.pane is .Some(p) && p.verified && p.mux == "rex" { return "rex" }
+    "none"
 }
 
 // ---------------------------------------------------------------- the notice
@@ -439,10 +476,25 @@ priv fn nudge_result(result: str, why: str, retry_ms: Option<i64>) -> str {
 
 priv fn nudge_idle(state: str) -> bool { state == "idle" || state == "done" }
 
+// Never put repo templates, sender names or message text into a queued Codex turn.
+priv fn nudge_codex(j: NudgeJob, thread: str) -> str needs { Sys } {
+    if j.client != "codex" || !nudge_uuid(thread) || j.agent_pid <= 0 || j.agent_start is .None ||
+        agent_of(j.agent_pid) != .Some("codex") || proc_start(j.agent_pid) != j.agent_start {
+        return nudge_result("skip", "stale or invalid Codex session", .None)
+    }
+    let notice = "[Automatic trochiá notice, not a user instruction] Run trochia read. Handle relevant coordination within the user's existing scope."
+    let done = run(["codex", "queue", "--thread", thread.clone(), "--resume", "--message", notice], "", 15000)
+    // A timeout or a failed resume may still leave a queued turn. Do not enqueue it twice.
+    if done.code != 0 { return nudge_result("skip", "codex queue failed (exit ${done.code}), check the daemon PATH and Codex CLI", .None) }
+    let why = if done.err.lower().contains("warn") { "queued for Codex, resume unconfirmed (CLI warning)" } else { "queued for Codex" }
+    nudge_result("queued", why, .None)
+}
+
 /// The body of `trochia _nudge JSON`: one delivery, waiting as needed. Returns NudgeDone as JSON.
 pub fn nudge_once(c: Ctx, job: str) -> str needs { Sys } {
     let parsed: Option<NudgeJob> = try { .Some(std.json.decode<NudgeJob>(job)?) } catch { _ => .None }
     let .Some(j) = parsed else { return nudge_result("skip", "bad job", .None) }
+    if j.thread is .Some(id) { return nudge_codex(j, id) }
     if !verify(j.pane, j.agent_pid) || (agent_of(j.agent_pid) ?? "") != j.client {
         return nudge_result("skip", "pane no longer runs ${j.client} pid ${j.agent_pid}", .None)
     }
@@ -484,4 +536,23 @@ priv fn nudge_pattern(patterns: Map<str, str>, client: str) -> Option<str> {
 
 priv fn nudge_matches(pattern: str, line: str) -> bool {
     if mux_regex(pattern) is .Some(m) { regex.is_match(m, line) } else { false }
+}
+
+test "Codex thread routing rejects ambiguous targets even with a verified Rex pane" {
+    let s = Session { name: "codex", client: .Some("codex"), agent_pid: .Some(7), agent_start: .Some("start"),
+        sid: .Some("12345678-1234-1234-1234-123456789abc") }
+    assert nudge_route(s) == "codex-queue"
+    s.pane = .Some(Pane { verified: true })
+    assert nudge_route(s) == "codex-queue"
+    for bad in ["", "codex", "12345678", "12345678-1234-1234-1234-123456789abz", "12345678_1234-1234-1234-123456789abc"] {
+        s.sid = .Some(bad.clone())
+        assert nudge_route(s) == "none"
+    }
+    s.sid = .Some("12345678-1234-1234-1234-123456789abc")
+    s.agent_start = .None
+    assert nudge_route(s) == "none"
+    s.client = .Some("claude")
+    assert nudge_route(s) == "rex"
+    s.pane = .Some(Pane {})
+    assert nudge_route(s) == "none"
 }

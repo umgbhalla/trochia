@@ -91,7 +91,7 @@ priv fn commands() -> Vec<Spec> {
         Spec { name: "tail", help: "live stream", pos: [],
             opts: [Opt { flags: "-n", key: "n", kind: "one", meta: "N" },
                 Opt { flags: "--split", key: "split", help: "open the stream in a Rex pane right of this one" }] },
-        Spec { name: "nudge", help: "opt in/out of one-line wake-up notices typed into my idle agent pane", pos: ["action?"],
+        Spec { name: "nudge", help: "manage wake-ups via Codex thread queue or idle Rex pane (on, off, status)", pos: ["action?"],
             opts: [Opt { flags: "--for", key: "for", kind: "one", meta: "NAME", help: "(humans) change another agent's setting" }] },
         Spec { name: "claim", help: RETIRED, pos: ["path*"], opts: [force_opt()] },
         Spec { name: "release", help: RETIRED, pos: ["path*"], opts: [force_opt()] },
@@ -561,7 +561,7 @@ priv fn cmd_nudge(c: Ctx, a: Args) -> u8 needs { Sys } fails { Error } {
         return if r.ok { 0 } else { 1 }
     }
     let on = if r.effective is .Some(v) && v { "on" } else { "off" }
-    say("${r.name ?? ""}: nudge $on (mode=${r.mode ?? ""}, opted in=${py_bool(r.optin ?? false)}) pane=${short(r.pane)} state=${or_dash(r.state)} pending=${r.pending ?? 0}")
+    say("${r.name ?? ""}: nudge $on (mode=${r.mode ?? ""}, opted in=${py_bool(r.optin ?? false)}) transport=${r.transport ?? "unknown"} pane=${short(r.pane)} state=${or_dash(r.state)} pending=${r.pending ?? 0}")
     0
 }
 

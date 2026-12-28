@@ -234,6 +234,7 @@ flowchart LR
 - **Identity is checked, not claimed.** The daemon walks the caller's process tree to the agent above it, so a stray `--me codex` from Claude is refused. It stops accidents between your own agents. It is not a defense against malicious code running as you. [Details](docs/REFERENCE.md#identity)
 - **It survives sandboxes.** If the socket is out of reach, sends wait in files and reads go straight to the database.
 - **No file locks.** Worktrees keep agents apart, and git settles the rest at merge time.
+- **[Codex wake-ups](docs/REFERENCE.md#nudges)** queue a fixed notice for the exact thread, even when several chats share one process.
 - **Optional [Rex](docs/REFERENCE.md#rex-integration-optional) support** shows which pane an agent is in, runs builds in visible panes and can [nudge](docs/REFERENCE.md#nudges) an idle agent.
 
 ## More

@@ -70,7 +70,7 @@ Global flags: `--me NAME` (act as NAME for this command), `--rename` (with `--me
 | `trochia wait [-t SEC] [-k KIND...] [--self]` | block until a message for me arrives (exit 2 on timeout) |
 | `trochia hist [-n N] [--from NAME] [--to NAME] [-k KIND]... [-g TEXT]` | history, filtered in SQL; filters combine, `-g` is a case-insensitive body substring; works with the daemon stopped |
 | `trochia tail [-n N] [--split]` | live stream (`--split`: in a new Rex pane) |
-| `trochia nudge [on\|off\|status] [--for NAME]` | opt in/out of nudges into my idle Rex pane (see [Nudges](#nudges)) |
+| `trochia nudge [on\|off\|status] [--for NAME]` | manage Codex queue or Rex pane wake-ups (see [Nudges](#nudges)) |
 | `trochia run [--label L] [--notify WHO] [--cwd DIR] [--rex\|--background] -- CMD` | shared background run; output in `.bus/runs/ID.log`; posts `run-start` and `run-exit` (with the output tail) |
 | `trochia runs` / `trochia log ID [-f]` / `trochia kill ID` | list runs / show output / SIGTERM the run's process group |
 | `trochia merge NAME [WHAT...] [--main B] [--branch B]` | repo-wide lock, rebase NAME's branch on main, `merge --ff-only` in the main checkout, announce |
@@ -222,17 +222,31 @@ nothing changes. Only Rex is supported today (no tmux/wezterm/zellij adapter yet
 
 ### Nudges
 
-Idle agents only see messages when they run `trochia read` or a background `trochia wait`. With
-`nudge = "optin"` (and `trochia nudge on` from the agent), or `nudge = "all"`, the daemon types a
-one-line notice into the agent's idle pane and presses Enter:
+Nudges default to `off`. Set `nudge = "optin"` in the repo config before the daemon starts,
+then run `trochia nudge on` in the receiving session. With `nudge = "all"`, eligible sessions
+start enabled. An explicit `trochia nudge off` disables that session in either mode.
+Only the agent itself or a human with `--for NAME` can change its setting. Humans never receive nudges.
 
-    trochia: 2 new message(s) for codex from claude [ask,verify]. Run: trochia read
+`trochia nudge status` shows the mode, opt-in, transport and pending count. A transport of
+`none` means there is no usable target. An older daemon may show `unknown`. Coordinate a
+restart after active jobs finish when upgrading a running daemon.
 
-The agent then reads the messages through the normal, verified path. Safety rules, all checked by the daemon:
+**Codex threads (`codex-queue`).** The daemon starts a helper on message delivery. The helper
+checks the Codex process and its start time, then runs
+`codex queue --thread <uuid> --resume --message <fixed notice>`. Install a Codex CLI that supports
+`queue --resume` on the daemon's PATH. Each thread has its own address even on a shared server.
+A malformed thread ID blocks delivery. The helper never guesses a pane or sends a keystroke.
+The notice asks Codex to run `trochia read`. It contains no sender names, message bodies or
+repo templates. Codex can queue the notice during a turn and resume an idle thread.
+A queue receipt confirms acceptance only. If resume fails, the notice may still be queued.
+The helper logs failures without retrying an ambiguous delivery. Check `.bus/daemon.log`.
 
-- Only **verified agent sessions** in a **verified Rex block** (block program == agent pid, checked
-  again before every nudge, together with the agent kind). Humans are never nudged. Only the agent
-  itself, or a human with `--for NAME`, can opt it in or out.
+**Rex panes (`rex`).** For sessions without a Codex thread ID the daemon can type a notice into
+a verified idle pane and press Enter. For example,
+
+    trochia: 2 new message(s) for claude from codex [ask,verify]. Run: trochia read
+
+- The daemon checks the Rex block's program, agent PID and agent kind before each delivery.
 - Only when the agent's **OSC 7501 state is `idle` or `done`**, the record is owned by the agent
   process and app (`codex`, `claude-code`), and has been stable for `nudge_settle_ms`. Never
   `working`, `error`, or `blocked`, and never if **any** record (subagent, task) is `blocked`: a
@@ -245,14 +259,18 @@ The agent then reads the messages through the normal, verified path. Safety rule
   the result is posted.
 - The text is a **fixed template** (`nudge_template`) filled with names, kinds and a count. It never
   contains a message body. Control characters are stripped, and it is capped at 200 characters.
-- **Limits:** only `nudge_kinds` addressed directly to the agent (`to=all` only with
+- `nudge_skip_focused` skips the pane that has focus.
+
+**Both transports**
+
+- Only `nudge_kinds` addressed directly to the agent (`to=all` only with
   `nudge_broadcast`). Notices coalesce while one is pending. At most one every `nudge_min_interval`
   seconds and `nudge_max_per_hour`. The interval doubles for each nudge not followed by a
   `read`/`wait` within 5 minutes, and nudging stops after 3. No nudge while the agent has a
-  `trochia wait` open. `nudge_skip_focused` skips the pane that has focus.
-- Every nudge is posted as a `status` message from `bus` and logged by the daemon.
+  `trochia wait` open.
+- The daemon logs deliveries and posts receipts as `status` messages. Its own status messages never trigger nudges.
 
-A pending nudge waits for the agent to become idle. The daemon follows `rex events --all --json` only
+A pending Rex nudge waits for the agent to become idle. The daemon follows `rex events --all --json` only
 while nudges are pending, so it does not leave a watcher running.
 
 ## State layout

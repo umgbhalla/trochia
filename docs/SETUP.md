@@ -91,7 +91,8 @@ Other agents work in this repo at the same time. Use the `trochia` CLI (https://
   Work only in your own worktree on `<name>/work`.
 - Before each step: `trochia read`. Post `trochia send all -k status "..."` when starting, `-k verify "<cmd> -> <result>"`
   after proving something, `-k ask` when blocked, `-k done "<what> @ <sha>"` when finished.
-- Keep a background `trochia wait -t 600` running to be woken when addressed; re-arm after handling.
+- For Codex, use `trochia nudge on` in opt-in mode. Verify `transport=codex-queue` and `nudge on`.
+  Use `trochia wait -t 600` only with a harness that wakes on command completion. Re-arm after handling.
 - Long builds/tests: `trochia run -- <cmd>`; one heavy build at a time (`trochia runs`).
 - Commit only your own paths; merge with `trochia merge <name> "<summary>"`; after another agent's
   `merge` message, `git rebase main`.

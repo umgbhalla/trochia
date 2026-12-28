@@ -249,6 +249,8 @@ priv fn interact(mut b: Board, mut term: Term) needs { trochia.Sys } fails { tro
     let input = Input { key: if b.opened { "open" } else { "picker" } }
     let size = Term.size(term)
     let deadline: i64 = 0
+    let dot: u64 = 0
+    let pulse_at: i64 = 0
     let prefs = load_prefs()
     let saved = std.json.encode(prefs)
     let state = State {}
@@ -290,6 +292,14 @@ priv fn interact(mut b: Board, mut term: Term) needs { trochia.Sys } fails { tro
                 continue
             }
             Term.draw(mut term, reply.frame)
+            dot = 0
+            if state.follow && b.status == "live" {
+                for h in state.hits {
+                    // One leading space in the button, then the dot. Terminal columns start at 1.
+                    if h.act == "follow" { dot = h.x + 2; break }
+                }
+            }
+            pulse_at = 0
         }
         input = Input { key: "" }
         if trochia.mono_ms() >= deadline {
@@ -305,7 +315,13 @@ priv fn interact(mut b: Board, mut term: Term) needs { trochia.Sys } fails { tro
             input = Input { key: "redraw" }
             continue
         }
-        if Term.read(mut term, WAIT_MS) is .Some(got) {
+        let now = trochia.mono_ms()
+        if dot > 0 && now >= pulse_at {
+            Term.pulse(mut term, dot, prefs.theme, now)
+            pulse_at = now + 100
+        }
+        let wait = if dot > 0 { pulse_at - now } else { WAIT_MS }
+        if Term.read(mut term, wait) is .Some(got) {
             b.notice = ""
             input = got.clone()
             input.text = input.text.replace("\r\n", "\n").replace("\r", "\n")

@@ -2,6 +2,7 @@ namespace trochia.board
 
 // Colors are SGR sequences. Every reset returns to the surface being painted.
 pub struct Theme {
+    pub selection: str = ""
     pub base: str
     pub reset: str
     pub soft: str
@@ -21,7 +22,7 @@ pub struct Theme {
 priv fn ink_of(c: str) -> str { "\u{1b}[38;${c}m" }
 priv fn fill_of(c: str) -> str { "\u{1b}[48;${c}m" }
 
-// One flat surface: selection and hierarchy come from ink, never from stacked fills.
+// Only the selected message changes the background.
 // Palette order: bg fg soft mute faint accent gold green red, then eight sender hues.
 priv fn build(p: Vec<str>, code_hue: u64, path_hue: u64) -> Theme {
     let fg = ink_of(p[1])
@@ -60,7 +61,15 @@ pub fn theme(name: str) -> Theme {
         p = ["2;15;17;26", "2;199;206;231", "2;146;155;190", "2;108;117;152", "2;52;58;84", "2;128;160;232", "2;210;178;129", "2;147;197;153", "2;219;128;150", "2;130;193;238", "2;180;159;234", "2;161;199;131", "2;227;162;129", "2;221;148;194", "2;106;202;196", "2;207;193;143", "2;143;168;238"]
     }
     // The sender hues that suit code and paths in each palette.
-    if name == "moss" { build(p, 3, 0) } else if name == "ember" { build(p, 7, 5) } else if name == "neon" { build(p, 2, 0) } else if name == "paper" { build(p, 1, 0) } else { build(p, 1, 0) }
+    let t = if name == "moss" { build(p, 3, 0) } else if name == "ember" { build(p, 7, 5) } else if name == "neon" { build(p, 2, 0) } else if name == "paper" { build(p, 1, 0) } else { build(p, 1, 0) }
+    t.selection = fill_of(match name {
+        "moss" => "2;26;46;38",
+        "ember" => "2;51;34;28",
+        "neon" => "2;45;28;61",
+        "paper" => "2;228;236;246",
+        _ => "2;31;40;63",
+    })
+    t
 }
 
 pub fn hue(t: Theme, name: str) -> str {

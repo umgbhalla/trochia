@@ -609,7 +609,7 @@ priv fn bus_who(mut b: Bus, c: Ctx) -> Vec<Session> needs { Sys } {
         let r = s.clone()
         r.key = ""
         r.live = true
-        r.nudge_on = nudge_allowed(c, r)
+        r.nudge_on = nudge_allowed(c, r) && nudge_route(r) != "none"
         if r.pane is .Some(p) {
             if p.verified {
                 r.pane_id = p.id.clone()
@@ -745,7 +745,8 @@ priv fn bus_nudge(mut b: Bus, c: Ctx, req: Request, me: Me) -> Reply needs { Sys
         name: .Some(target.clone()),
         optin: .Some((e.nudge ?? 0) != 0),
         mode: .Some(c.cfg.nudge.clone()),
-        effective: .Some(nudge_allowed(c, e)),
+        transport: .Some(nudge_route(e)),
+        effective: .Some(nudge_allowed(c, e) && nudge_route(e) != "none"),
         // Always present: older clients read both keys.
         pane: .Some(pane ?? ""),
         state: .Some(bus_state(c, e) ?? ""),

@@ -159,6 +159,7 @@ pub struct Reply {
     @std.Json(omit_empty) pub name: Option<str> = .None
     @std.Json(omit_empty) pub optin: Option<bool> = .None
     @std.Json(omit_empty) pub mode: Option<str> = .None
+    @std.Json(omit_empty) pub transport: Option<str> = .None
     @std.Json(omit_empty) pub effective: Option<bool> = .None
     @std.Json(omit_empty) pub pane: Option<str> = .None
     @std.Json(omit_empty) pub state: Option<str> = .None

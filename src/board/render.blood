@@ -82,14 +82,13 @@ priv fn divider(day: str, w: u64, t: Theme) -> str {
 priv fn compact(m: Message, w: u64, name: u64, active: bool, fresh: bool, same: bool, t: Theme) -> str {
     let who = pad("${m.sender}${m.mark}", name)
     let kind = if w >= 60 { pad(if quiet(m) || m.kind == "chat" { "" } else { m.kind }, 9) } else { "" }
-    // The recipient, then the first words that fit, with code and paths in their own ink.
     let width = w - 9 - name - cells(kind)
-    let lead = if m.to == "all" { "" } else { "${t.mute}→ ${clip(m.to, width / 3)}  ${t.reset}" }
+    let route = if m.to == "all" { "" } else { "  → ${clip(m.to, std.num.min(width / 3, name))}" }
     let sample = said(m, width * 2)
     let more = sample.len() + m.sender.len() + 2 < m.body.trim().len()
     let base = if system(m) { t.mute.clone() } else if quiet(m) && !active { t.soft.clone() } else { "" }
-    let rows = flow(words(sample), vis(lead), width, 1, more, base, t)
-    let text = fit("$lead${rows[0]}", width, t)
+    let rows = flow(words(sample), 0, width - cells(route), 1, more, base, t)
+    let text = "${fit(rows[0], width - cells(route), t)}${t.mute}$route${t.reset}"
     let bar = if active { "${t.accent}▌" } else if fresh { "${t.gold}•" } else { " " }
     let time = if same && !active { "     " } else { pad(m.time, 5) }
     let ink = if active { t.accent.clone() } else { t.mute.clone() }
@@ -154,9 +153,15 @@ priv fn feed(mut s: State, history: Vec<Message>, ids: Vec<u64>, w: u64, h: u64,
     viewport(mut s, view, h)
     for i in s.top..std.num.min(view.lines.len(), s.top + h) {
         if view.owner[i] != NONE { p.hits.push(hit(0, i - s.top, w, "message", "", view.owner[i])) }
-        p.lines.push(view.lines[i].clone())
+        let line = view.lines[i]
+        if view.owner[i] == s.selected && !t.selection.is_empty() {
+            // Restore the selection after inline code, paths and other colored spans.
+            p.lines.push("${t.selection}${line.replace(t.reset, "${t.reset}${t.selection}")}")
+        } else { p.lines.push(line.clone()) }
     }
-    finish(mut p, w, h, t)
+    // A short filtered list gives its spare rows to the preview below it.
+    let height = if !wide && !opens { p.lines.len() } else { h }
+    finish(mut p, w, height, t)
     p
 }
 
@@ -252,34 +257,36 @@ priv fn mentions(body: str, tag: str) -> bool {
 
 priv fn reader(mut s: State, m: Message, history: Vec<Message>, w: u64, h: u64, writable: bool, t: Theme) -> Pane {
     let p = pane()
-    let inner = w - 3
+    let inset = if s.reader_x == 0 { 1 } else { 2 }
+    let margin = fill(" ", inset)
+    let inner = w - inset - 1
     let number = m.id / 65536
     let source = m.id % 65536
     let kind = clip(m.kind, 12)
     let who = clip("${m.sender}${m.mark}", inner)
-    p.lines.push("  ${hue(t, m.sender)}$who${t.reset}${t.soft}${clip(" → ${m.to}", inner - cells(who))}")
-    p.hits.push(hit(2, 0, cells(who), "agent", m.sender, 0))
-    let place_ = if m.board.is_empty() { "" } else { "  ·  ${m.board}" }
-    let trust = if m.mark == "?" { "  ·  unverified" } else if m.mark == "!" { "  ·  flagged" } else { "" }
-    if h >= 4 { p.lines.push("  ${tint(t, m.kind)}$kind${t.reset}${t.soft}${clip("  ·  ${m.day} ${m.time}  ·  #$number$place_$trust", inner - cells(kind))}") }
-    if h >= 10 && inner >= 30 {
-        let row = "  "
-        let used: u64 = 2
-        p.lines.push("")
+    let place_ = if m.board.is_empty() { "" } else { " · ${m.board}" }
+    let trust = if m.mark == "?" { " · unverified" } else if m.mark == "!" { " · flagged" } else { "" }
+    let route = " → ${m.to}"
+    let meta = clean("#$number$trust$place_")
+    let when = clean("${m.day} ${m.time}")
+    let title = "$margin${hue(t, m.sender)}$who${t.reset}${t.soft}${clip(route, inner - cells(who))}"
+    p.hits.push(hit(inset, 0, cells(who), "agent", m.sender, 0))
+    let label = "  ${tint(t, m.kind)}$kind  ${t.mute}$meta"
+    let used = vis(title) + vis(label) + cells(when) + 3
+    if used <= w {
+        p.lines.push("$title$label ${t.faint}${fill("─", w - used)} ${t.mute}$when")
+    } else {
+        p.lines.push(title)
+        if h >= 4 { p.lines.push("$margin${tint(t, m.kind)}$kind${t.mute}${clip("  $meta  $when", inner - cells(kind))}") }
+    }
+    if h >= 10 && inner >= 30 && (s.mode == "detail" || s.reader_x > 0) {
+        let row = fill(" ", inset - 1)
+        let x = inset - 1
         let y = p.lines.len()
-        if writable {
-            button(mut row, mut p.hits, mut used, y, " Reply ", t.accent, t, "reply", "")
-            row.push(" ")
-            used += 1
-        }
-        button(mut row, mut p.hits, mut used, y, " Copy ", t.soft, t, "copy", "")
-        if s.back > 0 {
-            row.push(" ")
-            used += 1
-            button(mut row, mut p.hits, mut used, y, " ‹ #${s.back / 65536} ", t.soft, t, "back", "")
-        }
+        if writable { button(mut row, mut p.hits, mut x, y, " Reply ", t.soft, t, "reply", "") }
+        button(mut row, mut p.hits, mut x, y, " Copy ", t.soft, t, "copy", "")
+        if s.back > 0 { button(mut row, mut p.hits, mut x, y, " ‹ #${s.back / 65536} ", t.soft, t, "back", "") }
         p.lines.push(row)
-        p.lines.push("")
     }
     let known: Vec<u64> = []
     let replies: Vec<u64> = []
@@ -313,15 +320,16 @@ priv fn reader(mut s: State, m: Message, history: Vec<Message>, w: u64, h: u64, 
     let room = if h > base { h - base } else { 0 }
     let page = if lines.len() <= room { lines.len() } else if room > 0 { room - 1 } else { 0 }
     s.scroll = std.num.min(s.scroll, lines.len() - page)
-    for i in s.scroll..s.scroll + page { p.lines.push("  ${lines[i]}") }
+    for i in s.scroll..s.scroll + page { p.lines.push("$margin${lines[i]}") }
     for k in hits {
-        if k.y >= s.scroll && k.y < s.scroll + page { p.hits.push(hit(k.x + 2, k.y - s.scroll + base, k.w, k.act, k.arg, k.n)) }
+        if k.y >= s.scroll && k.y < s.scroll + page { p.hits.push(hit(k.x + inset, k.y - s.scroll + base, k.w, k.act, k.arg, k.n)) }
     }
     if page < lines.len() && room > 0 {
         let below = lines.len() - page - s.scroll
-        p.lines.push(if below == 0 { "  ${t.mute}${clip("End of message", inner)}" } else { "  ${t.gold}${clip("↓ $below more lines", inner)}" })
+        p.lines.push(if below == 0 { "$margin${t.mute}${clip("End of message", inner)}" } else { "$margin${t.soft}${clip("↓ $below more lines", inner)}" })
     }
-    finish(mut p, w, h, t)
+    let height = if s.reader_x == 0 && s.mode == "browse" { p.lines.len() } else { h }
+    finish(mut p, w, height, t)
     p
 }
 
@@ -466,12 +474,20 @@ priv fn stage(mut s: State, history: Vec<Message>, ids: Vec<u64>, w: u64, h: u64
     let left = if split { std.num.clamp(space * s.prefs.split / 100, 38, space - 36) } else { space }
     // Without a split, the selected message stays open under the list.
     let below = if !split && s.mode == "browse" && h >= 20 && !ids.is_empty() { std.num.clamp(h * 2 / 5, 8, 24) } else { 0 }
-    let list = feed(mut s, history, ids, left, if below > 0 { h - below - 1 } else { h }, split, below == 0, t)
+    // Leave a blank row on each side. Short previews give spare rows back to the list.
+    let open = pane()
+    let list_height = h
     if below > 0 {
-        let open = reader(mut s, history[ids[s.selected]], history, left, below, writable, t)
-        place(mut list.hits, open.hits, 0, h - below)
-        list.lines.push("${t.faint} ${fill("─", left - 2)} ")
+        let reserve = std.num.min(ids.len(), h - below - 2)
+        open = reader(mut s, history[ids[s.selected]], history, left, h - reserve - 2, writable, t)
+        list_height = h - open.lines.len() - 2
+    }
+    let list = feed(mut s, history, ids, left, list_height, split, below == 0, t)
+    if below > 0 {
+        list.lines.push(fit("", left, t))
+        place(mut list.hits, open.hits, 0, list.lines.len())
         for line in open.lines { list.lines.push(line.clone()) }
+        while list.lines.len() < h { list.lines.push(fit("", left, t)) }
     }
     let bar = pane()
     if rail > 0 {
@@ -558,7 +574,7 @@ priv fn hints(pairs: Vec<str>, w: u64, t: Theme) -> Pane {
         let act = if key == "↑↓" || key == "←→" { "" } else if key == "Enter" || key == "Esc" || key == "Tab" || key == "^S" || key == "^K" { "key" } else { "text" }
         let arg = if key == "Enter" { "enter" } else if key == "Esc" { "esc" } else if key == "Tab" { "tab" } else if key == "^S" { "ctrl+s" } else if key == "^K" { "ctrl+k" } else { key.clone() }
         if !act.is_empty() { p.hits.push(hit(used, 0, size, act, arg, 0)) }
-        row.push(" ${t.accent}$key${t.reset} ${t.soft}${pairs[i + 1]}${t.reset} ")
+        row.push(" ${t.soft}$key${t.reset} ${t.mute}${pairs[i + 1]}${t.reset} ")
         used += size
         i += 2
     }
@@ -586,19 +602,19 @@ priv fn header(s: State, e: Event, ids: Vec<u64>, w: u64, t: Theme) -> Pane {
     if show_status { budget -= cells(status) }
     let show_count = !picking && w >= 100 && cells(count) <= budget
     let right = (if show_follow { cells(follow) } else { 0 }) + (if show_gear { cells(gear) + 1 } else { 0 }) + (if show_status { cells(status) } else { 0 }) + (if show_count { cells(count) } else { 0 })
-    let row = "${t.accent}$brand${t.reset}"
+    let row = "${t.mute}$brand${t.reset}"
     let used = cells(brand)
     let title = clip(if picking { " Choose a board" } else { " ${e.label} ▾ " }, w - used - right)
-    button(mut row, mut p.hits, mut used, 0, title, "", t, if picking { "" } else { "mode" }, "boards")
+    button(mut row, mut p.hits, mut used, 0, title, BOLD, t, if picking { "" } else { "mode" }, "boards")
     row.push(fill(" ", w - used - right))
     used = w - right
     if show_status { row.push("${if e.status == "live" { t.green.clone() } else if e.status == "offline" { t.red.clone() } else { t.soft.clone() }}$status${t.reset}"); used += cells(status) }
     if show_count { row.push("${t.soft}$count${t.reset}"); used += cells(count) }
-    if show_follow { button(mut row, mut p.hits, mut used, 0, follow, if s.follow { t.green.clone() } else { t.gold.clone() }, t, "follow", "") }
+    if show_follow { button(mut row, mut p.hits, mut used, 0, follow, if !s.follow { t.gold.clone() } else if e.status == "live" { t.green.clone() } else { t.soft.clone() }, t, "follow", "") }
     if show_gear {
         row.push(" ")
         used += 1
-        button(mut row, mut p.hits, mut used, 0, gear, if s.mode == "settings" { t.accent.clone() } else { t.soft.clone() }, t, "mode", "settings")
+        button(mut row, mut p.hits, mut used, 0, gear, if s.mode == "settings" { t.accent.clone() } else { t.mute.clone() }, t, "mode", "settings")
     }
     p.lines.push(row)
     finish(mut p, w, 1, t)
@@ -634,7 +650,7 @@ priv fn tabs(s: State, history: Vec<Message>, w: u64, t: Theme) -> Pane {
     for i in first..names.len() {
         let label = " ${clip(names[i], std.num.min(30, w - 6))} "
         if used + cells(label) + 1 > w { row.push("${t.mute}›"); break }
-        let look = if i == at { t.accent.clone() } else if acts[i] == "view" && args[i] == "asks" { "${t.gold}" } else { "${t.soft}" }
+        let look = if i == at { t.accent.clone() } else if acts[i] == "view" && args[i] == "asks" { "${t.gold}" } else { "${t.mute}" }
         button(mut row, mut p.hits, mut used, 0, label, look, t, acts[i], args[i])
     }
     p.lines.push(row)
@@ -678,7 +694,7 @@ pub fn render(mut s: State, e: Event, history: Vec<Message>, ids: Vec<u64>) -> s
     let picking = s.mode == "boards"
     let railed = s.prefs.sidebar && w >= 129 && e.rows >= 16
     if e.rows >= 8 && !picking && !railed { stack(mut rows, mut s, tabs(s, history, w, t)) }
-    if (e.rows >= 24 && w >= 100) || (e.rows >= 14 && picking) { rows.push(fit("", w, t)) }
+    if e.rows >= 14 && picking { rows.push(fit("", w, t)) }
     if !picking && (s.mode == "search" || !s.query.is_empty()) {
         let units = if ids.len() == 1 { "match" } else { "matches" }
         let caret = if s.mode == "search" { "▏" } else { "" }
@@ -688,7 +704,7 @@ pub fn render(mut s: State, e: Event, history: Vec<Message>, ids: Vec<u64>) -> s
     if !e.notice.is_empty() { rows.push(fit("${if good { t.green.clone() } else { t.red.clone() }}${clip(" ${e.notice}", w)}", w, t)) }
     let h = if e.rows > rows.len() + 2 { e.rows - rows.len() - 1 } else { 1 }
     let keys: Vec<str> = ["↑↓", "move", "Enter", "read", "c", "write", "r", "reply", "/", "find", "Tab", "channel", "f", "follow", "t", "theme", ",", "settings", "b", "boards", "?", "help", "q", "quit"]
-    if w < 100 { keys = ["Enter", "read", "c", "write", "/", "find", "f", "follow", "b", "boards", "?", "help"] }
+    if w < 100 { keys = ["Enter", "read", "c", "write", "r", "reply", "y", "copy", "/", "find", "f", "follow", "b", "boards", "?", "help"] }
     if e.read_only { keys = ["↑↓", "move", "Enter", "read", "/", "find", "Tab", "channel", "f", "follow", "t", "theme", ",", "settings", "b", "boards", "?", "help", "q", "quit"] }
     if picking {
         keys = ["↑↓", "choose", "Enter", "open", "Esc", "back", "q", "quit"]
@@ -715,4 +731,43 @@ pub fn render(mut s: State, e: Event, history: Vec<Message>, ids: Vec<u64>) -> s
     for _ in rows.len()..(e.rows - 1) { rows.push(fit("", w, t)) }
     stack(mut rows, mut s, hints(keys, w, t))
     std.text.join(rows, "\n")
+}
+
+test "a 94 by 25 board aligns direct and broadcast text and shows all seven preview lines" {
+    let s = State { selected: 11 }
+    let history: Vec<Message> = []
+    for i in 1..12 {
+        history.push(Message { id: i * 65536, sender: "codex", to: "claude", time: "12:34", kind: "ask", body: "Question" })
+    }
+    history.push(Message { id: 12 * 65536, sender: "claude", to: "all", time: "12:34", kind: "goal", body: "Summary\n2\n3\n4\n5\n6\nSee #1" })
+    let e = Event { key: "open", text: "", x: 0, y: 0, prefs: Prefs {}, cols: 94, rows: 25, label: "board", read_only: false, status: "", notice: "", boards: [], messages: [] }
+    let ids = filtered(s, history)
+    let frame = render(mut s, e, history, ids)
+    let lines = frame.split("\n")
+    assert lines.len() == 25
+    for line in lines { assert vis(line) == 94 }
+    let q = lines[2].find("Question") ?? 0
+    let a = lines[13].find("Summary") ?? 0
+    assert vis(lines[2][0..q]) == 10
+    assert vis(lines[13][0..a]) == 10
+    assert lines[2].contains("→ claude")
+    assert lines[14] == fit("", 94, theme("midnight"))
+    assert lines[15].contains("#12")
+    assert lines[22].contains("See ")
+    assert lines[23] == lines[14]
+    assert lines[24].contains("Enter")
+    let linked = false
+    for k in s.hits { if k.act == "ref" && k.x == 5 && k.y == 22 && k.n == 65536 { linked = true } }
+    assert linked
+
+    for i in 13..20 {
+        history.push(Message { id: i * 65536, sender: "claude", to: "all", time: "12:35", kind: "status", body: "Short update" })
+    }
+    s.selected = history.len() - 1
+    let full = filtered(s, history)
+    let short = render(mut s, e, history, full).split("\n")
+    assert short[20] == lines[14]
+    assert short[21].contains("#19")
+    assert short[22].contains("Short update")
+    assert short[23] == lines[14]
 }

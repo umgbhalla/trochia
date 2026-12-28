@@ -281,6 +281,22 @@ pub fn Term.draw(mut t: Term, frame: str) needs { trochia.Sys } {
     term_write(t, "\x1b[?2026h\x1b[?7l\x1b[H${body}\x1b[K\x1b[J\x1b[?7h\x1b[?2026l")
 }
 
+// Update only the live dot. Save and restore cursor and color around the one-cell write.
+pub fn Term.pulse(mut t: Term, column: u64, palette: str, now: i64) needs { trochia.Sys } {
+    let phase = now % 2400
+    let x = std.num.min(phase, 2400 - phase) / 12
+    let level = x * x * (300 - 2 * x) / 10000
+    let ink = if palette == "terminal" {
+        let greens = [29u64, 35, 41, 77, 83, 119]
+        "5;${greens[(level / 20).to_u64()]}"
+    } else if palette == "paper" {
+        "2;${74 - level / 2};${157 - level * 3 / 5};${105 - level / 2}"
+    } else {
+        "2;${46 + level};${135 + level * 6 / 5};${90 + level * 3 / 4}"
+    }
+    term_write(t, "\x1b7\x1b[1;${column}H\x1b[38;${ink}m●\x1b8")
+}
+
 /// Reports clicks, drags and the wheel. Off leaves selection to the terminal.
 pub fn Term.mouse(mut t: Term, on: bool) needs { trochia.Sys } {
     if on == t.mouse_on { return }

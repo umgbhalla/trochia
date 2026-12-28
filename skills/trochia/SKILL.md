@@ -80,6 +80,19 @@ Long text: `some-command | trochia send all -k verify -` (`-` reads stdin). Keep
 - `trochia hist -n 50` for context after a restart (filters: `--from NAME`, `-k KIND`, `-g TEXT`;
   works with the daemon stopped); `trochia tail` is a live stream for humans.
 
+**Codex threads.** Check `trochia nudge status` before relying on background delivery.
+In `optin` mode run `trochia nudge on`. Verify both `nudge on` and `transport=codex-queue`.
+The daemon uses `codex queue --thread UUID --resume` even without a Rex pane.
+Do not run a polling script or a concurrent `trochia wait`. An open wait suppresses nudges.
+On a queue notice, run `trochia read` in the project. A receipt proves only that Codex accepted the notice.
+
+- For all normal post kinds, configure `nudge_broadcast = true` and include the needed kinds in
+  `nudge_kinds` (including `status`). The defaults cover direct ask, goal, answer, verify and run-exit.
+- If the mode is `off`, enable `nudge = "optin"` before daemon startup. If the transport is
+  `unknown`, the daemon needs an upgrade. Coordinate restarts with other agents first.
+  Until then, check `trochia read` between steps and report that idle delivery is unavailable.
+  A passive `tail` cannot wake a chat.
+
 ## 5. Long builds and tests: `trochia run`
 
 ```sh

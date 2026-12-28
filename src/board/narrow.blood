@@ -16,14 +16,20 @@ priv fn mark_of(m: Message, t: Theme) -> str {
 pub fn narrow(s: State, history: Vec<Message>, ids: Vec<u64>, w: u64, h: u64, opens: bool, t: Theme) -> Listing {
     let out = Listing { lines: [], owner: [], from: [], to: [] }
     let name: u64 = 3
-    for id in ids { name = std.num.max(name, cells(history[id].sender) + cells(history[id].mark)) }
+    // Keep routing next to the clock. Every preview starts in the same column.
+    let recipient: u64 = 0
+    for id in ids {
+        name = std.num.max(name, cells(history[id].sender) + cells(history[id].mark))
+        let to = history[id].to
+        if to != "all" { recipient = std.num.max(recipient, cells(to)) }
+    }
     name = std.num.min(name, std.num.clamp(w / 5, 8, 11))
+    recipient = std.num.min(recipient, std.num.min(w / 7, 12))
     let timed = w >= 56
     let col = name + 3
-    let after: u64 = if timed { 6 } else { 1 }
-    let width = std.num.min(w - 1 - col - after, 110)
+    let after: u64 = if timed { 8 } else { 1 }
+    let available = w - 1 - col - after
     let day = ""
-    let shown = ""
     for i in 0..ids.len() {
         let m = history[ids[i]]
         let active = i == s.selected
@@ -33,10 +39,9 @@ pub fn narrow(s: State, history: Vec<Message>, ids: Vec<u64>, w: u64, h: u64, op
             let label = clip(day, w - 4)
             out.lines.push(" ${t.mute}$label ${t.faint}${fill("─", w - cells(label) - 3)}")
             out.owner.push(NONE)
-            shown = ""
         }
-        let time = if m.time == shown { "" } else { m.time.clone() }
-        shown = m.time.clone()
+        let route = if m.to != "all" && available >= 26 { "  → ${pad(m.to, recipient)}" } else { "" }
+        let width = std.num.min(available - cells(route), 110)
         let start = out.lines.len()
         let tint_ = if system(m) { t.mute.clone() } else { hue(t, m.sender) }
         let bar = if active { "${t.accent}▌${t.reset}" } else { " " }
@@ -44,8 +49,7 @@ pub fn narrow(s: State, history: Vec<Message>, ids: Vec<u64>, w: u64, h: u64, op
         let sample = said(m, width * 4 * (limit + 1))
         let more = sample.len() + m.sender.len() + 2 < m.body.trim().len()
         let base = if system(m) { t.mute.clone() } else if quiet(m) && !active { t.soft.clone() } else { "" }
-        let lead = if m.to == "all" || width < 26 { "" } else { "${t.mute}→ ${clip(m.to, 12)}  ${t.reset}" }
-        let rows = flow(words(sample), vis(lead), width, limit, more, base, t)
+        let rows = flow(words(sample), 0, width, limit, more, base, t)
         for j in 0..rows.len() {
             let gutter = ""
             if j == 0 {
@@ -53,8 +57,12 @@ pub fn narrow(s: State, history: Vec<Message>, ids: Vec<u64>, w: u64, h: u64, op
                 gutter.push("${mark_of(m, t)}${t.reset}")
             }
             let side = if j == 0 && fresh && !active { "${t.gold}•${t.reset}" } else { bar.clone() }
-            let row = fit("$side${fit(gutter, col, t)}${if j == 0 { lead.clone() } else { "" }}${rows[j]}", w - after, t)
-            row.push(fit(if after == 6 && j == 0 { "${t.mute}$time" } else { "" }, after, t))
+            let row = fit("$side${fit(gutter, col, t)}${rows[j]}", w - after - cells(route), t)
+            if j == 0 {
+                row.push("${t.mute}$route")
+                if timed { row.push("  ${pad(m.time, 5)}") }
+                row.push("${t.reset} ")
+            } else { row.push(fill(" ", after + cells(route))) }
             out.lines.push(row)
         }
         out.from.push(start)
