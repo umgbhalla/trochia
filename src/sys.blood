@@ -220,7 +220,8 @@ pub fn signal_group(pid: i64, sig: i32) needs { Sys } {
 pub fn which(name: str) -> Option<str> needs { Sys } {
     for dir in (env("PATH") ?? "/usr/bin:/bin").split(":") {
         let p = join(dir, name)
-        let ok = try { let s = std.sys.Fs.stat(p)?; s.kind is .File && s.mode & 0o111 != 0 } catch { _ => false }
+        // stat does not follow links, and tools are often installed as one
+        let ok = try { let s = std.sys.Fs.stat(std.sys.Fs.resolve(p)?)?; s.kind is .File && s.mode & 0o111 != 0 } catch { _ => false }
         if ok { return .Some(p) }
     }
     .None
