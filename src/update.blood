@@ -14,7 +14,7 @@ priv fn version_parts(v: str) -> Option<Vec<i64>> {
     if parts.len() != 3 { return .None }
     let out: Vec<i64> = []
     for part in parts {
-        let n = try { std.text.parse_i64(part)? } catch { _ => return .None }
+        let n = std.text.parse_i64(part) ?? -1
         if n < 0 || "$n" != part { return .None }
         out.push(n)
     }

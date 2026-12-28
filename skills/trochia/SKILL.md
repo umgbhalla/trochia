@@ -10,7 +10,8 @@ a SQLite database in `<repo>/.bus/`. The installer may also link a short `bus` a
 the examples use `trochia`. Everything is local: no network, no accounts.
 
 If `trochia` is not on PATH, install it: `curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh | sh`
-(it builds with [Blood](https://github.com/anomalyco/blood#get-started), which must be installed). Run `trochia init` once per repo.
+to install the latest stable binary. Use `trochia update --check` to check for updates and
+`trochia update` to upgrade when requested. Run `trochia init` once per repo.
 
 ## Before delegating or starting a worker
 

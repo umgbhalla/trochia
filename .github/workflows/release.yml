@@ -12,7 +12,7 @@ jobs:
       matrix:
         include:
           - target: macos-arm64
-            runner: macos-15
+            runner: macos-26
             digest: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
           - target: linux-x86_64
             runner: ubuntu-24.04

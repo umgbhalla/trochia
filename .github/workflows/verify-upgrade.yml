@@ -1,0 +1,52 @@
+name: Verify published upgrade
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: Earlier stable tag with self-update support
+        required: true
+        default: v0.10.0
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-26, target: macos-arm64}
+          - {runner: ubuntu-24.04, target: linux-x86_64}
+          - {runner: ubuntu-24.04-arm, target: linux-arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Compare real self-update with a clean install
+        env:
+          FROM: ${{ inputs.from }}
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$FROM" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=$(sed -n 's/.*version: "\([^"]*\)".*/\1/p' package.blood)
+          test "$FROM" != "v$version"
+          export HOME="$RUNNER_TEMP/clean"
+          mkdir -p "$HOME"
+          ./install.sh --prefix "$HOME/fresh" --no-alias
+          test "$("$HOME/fresh/bin/trochia" --version)" = "trochiá $version"
+          cd "$HOME"
+          base="https://github.com/umgbhalla/trochia/releases/download/$FROM"
+          asset="trochia-$FROM-$TARGET"
+          curl -fsSL --retry 3 "$base/SHA256SUMS" -o sums
+          curl -fsSL --retry 3 "$base/$asset" -o "$asset"
+          awk -v asset="$asset" '$2 == asset' sums | shasum -a 256 -c -
+          mv "$asset" trochia
+          chmod +x trochia
+          test "$(./trochia --version)" = "trochiá ${FROM#v}"
+          ./trochia update --check
+          ./trochia update
+          cmp ./trochia fresh/bin/trochia
+          ./trochia update | grep 'up to date'

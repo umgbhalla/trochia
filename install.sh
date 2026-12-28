@@ -1,5 +1,5 @@
 #!/bin/sh
-# trochia (trochiá) installer. Local only: builds and installs the `trochia` binary (needs Blood), a `bus`
+# trochia (trochiá) installer. Installs a verified stable binary, a `bus`
 # alias when no other `bus` is on PATH, and optionally the agent skill/command files.
 #
 #   curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh | sh
@@ -8,7 +8,7 @@
 #
 # Options (or env):
 #   --uninstall          remove what this script installed
-#   --ref REF            git ref to install (TROCHIA_REF, default main)
+#   --ref REF            build a git ref from source (TROCHIA_REF, requires Blood)
 #   --prefix DIR         install prefix (TROCHIA_PREFIX, default ~/.local) -> DIR/bin/trochia
 #   --no-alias           do not install the `bus` alias
 #   --force-alias        install the `bus` alias even if another `bus` is on PATH (replaces DIR/bin/bus)
@@ -20,7 +20,7 @@
 set -eu
 
 REPO="umgbhalla/trochia"
-REF="${TROCHIA_REF:-main}"
+REF="${TROCHIA_REF:-}"
 PREFIX="${TROCHIA_PREFIX:-$HOME/.local}"
 SRC="${TROCHIA_SRC:-}"
 UNINSTALL="" CODEX="" OPENCODE="" PI="" NO_CLI="" NO_ALIAS="" FORCE_ALIAS=""
@@ -109,16 +109,52 @@ if [ -n "$UNINSTALL" ]; then
 fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+stage=""
+trap 'rm -rf "$tmp"; if [ -n "$stage" ]; then rm -f "$stage"; fi' EXIT
+release="https://github.com/$REPO/releases"
+fetch() {
+  curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 --retry 2 -o "$2" "$1"
+}
+
+# Resolve latest once. Pin both the executable and optional skill files to the same tag.
+stable() {
+  fetch "$release/latest/download/SHA256SUMS" "$tmp/sums"
+  REF=$(awk '$2 ~ /^trochia-v[0-9]+[.][0-9]+[.][0-9]+-/ {split($2,a,"-"); print a[2]; exit}' "$tmp/sums")
+  [ -n "$REF" ] || { say "invalid stable release manifest"; exit 1; }
+  [ -z "$NO_CLI" ] || return 0
+  case "$(uname -sm)" in
+    'Darwin arm64') target=macos-arm64 ;;
+    'Linux x86_64') target=linux-x86_64 ;;
+    'Linux aarch64'|'Linux arm64') target=linux-arm64 ;;
+    *) say "no binary for $(uname -sm). Use --ref $REF to build from source"; exit 1 ;;
+  esac
+  asset="trochia-$REF-$target"
+  expected=$(awk -v asset="$asset" '$2 == asset {print $1}' "$tmp/sums")
+  [ "${#expected}" -eq 64 ] || { say "missing or duplicate checksum for $asset"; exit 1; }
+  say "downloading $asset"
+  fetch "$release/download/$REF/$asset" "$tmp/trochia.bin"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$tmp/trochia.bin")
+  else
+    actual=$(shasum -a 256 "$tmp/trochia.bin")
+  fi
+  [ "${actual%% *}" = "$expected" ] || { say "SHA-256 mismatch for $asset"; exit 1; }
+  chmod 755 "$tmp/trochia.bin"
+  [ "$("$tmp/trochia.bin" --version)" = "trochiá ${REF#v}" ] || { say "cannot run $asset or version mismatch"; exit 1; }
+}
+
 fetch_src() {  # sets SRCDIR to a directory holding the repo files
   if [ -n "$SRC" ]; then SRCDIR="$SRC"; return; fi
   command -v curl >/dev/null 2>&1 || { say "curl is required"; exit 1; }
-  curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$REF" | tar -xz -C "$tmp" --strip-components=1
+  fetch "https://codeload.github.com/$REPO/tar.gz/$REF" "$tmp/src.tar.gz"
+  tar -xzf "$tmp/src.tar.gz" -C "$tmp" --strip-components=1
   SRCDIR="$tmp"
 }
 SRCDIR=""
 
-if [ -z "$NO_CLI" ]; then
+if [ -z "$SRC$REF" ]; then
+  stable
+elif [ -z "$NO_CLI" ]; then
   command -v blood >/dev/null 2>&1 || PATH="$PATH:$HOME/.blood/bin"
   command -v blood >/dev/null 2>&1 || { say "Blood is required: https://github.com/anomalyco/blood#get-started"; exit 1; }
   fetch_src
@@ -127,11 +163,17 @@ if [ -z "$NO_CLI" ]; then
     cat "$tmp/build.log" >&2
     exit 1
   fi
-  remove_python_version
+fi
+
+if [ -z "$NO_CLI" ]; then
   mkdir -p "$BIN"
   # rename into place: a running daemon keeps its old file
-  cp "$tmp/trochia.bin" "$BIN/.trochia.$$"
-  mv -f "$BIN/.trochia.$$" "$BIN/trochia"
+  stage=$(mktemp "$BIN/.trochia.XXXXXXXX")
+  cp "$tmp/trochia.bin" "$stage"
+  chmod 755 "$stage"
+  remove_python_version
+  mv -f "$stage" "$BIN/trochia"
+  stage=""
   say "installed $BIN/trochia"
   install_alias "$BIN/trochia" "$BIN"
   case ":$PATH:" in *":$BIN:"*) ;; *) say "note: add $BIN to PATH" ;; esac

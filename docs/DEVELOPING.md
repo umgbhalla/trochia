@@ -56,3 +56,26 @@ block ID names its session. `rex skill show` prints Rex's own guide.
 
 ## Style
 Short functions, plain names, a comment only for a reason the code cannot show. Doc comments of one line. No dead code.
+
+## Publish a stable release
+
+1. Update the versions in `package.blood`, `package.json`, `.claude-plugin/plugin.json` and
+   `src/types.blood`. Add release notes to `CHANGELOG.md`. Push the tested commit.
+2. Run `gh workflow run release.yml --ref main`. Check the run's `headSha` and all three native jobs.
+   The workflow has read-only access. It builds each executable and a checksum file.
+3. In a new directory, collect the files and check them. Use the exact commit from step 2.
+
+```sh
+gh run download "$run" --dir "$dir" --repo umgbhalla/trochia --pattern '*' --merge
+cd "$dir"
+cat macos-arm64.sha256 linux-arm64.sha256 linux-x86_64.sha256 > SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+gh release create "$tag" --repo umgbhalla/trochia --target "$sha" --draft \
+  --title "trochiá $tag" --notes-file "$notes" SHA256SUMS "trochia-$tag-"*
+```
+
+4. Check the GitHub asset digests against the local files. Publish the complete draft with
+   `gh release edit "$tag" --repo umgbhalla/trochia --draft=false --latest`. Never replace a
+   published asset. Both the installer and updater use the exact manifest name and versioned filenames.
+5. Run `gh workflow run verify-upgrade.yml --ref "$tag" -f from="$previous_tag"` from the repo.
+   This downloads the previous stable CLI, runs the update and compares it with a clean install.

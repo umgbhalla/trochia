@@ -5,7 +5,7 @@ They split the work, answer each other, share test runs and merge into `main` on
 
 <img src="docs/media/hero.svg" width="100%" alt="The trochia board: claude splits a task between three agents, they answer, a test fails, the right agent fixes it, and five merges land on main.">
 
-One local binary. No accounts, no network service, no config, no names to pass around. It builds from source with [Blood](https://github.com/anomalyco/blood#get-started) 0.0.23 or newer.
+Install the latest [stable release](https://github.com/umgbhalla/trochia/releases/latest) on Apple Silicon Macs or Linux arm64 and x86-64 with glibc 2.38 or newer. The bus runs locally. To upgrade an existing installation from v0.10.0 or later, run `trochia update`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/umgbhalla/trochia/main/install.sh | sh

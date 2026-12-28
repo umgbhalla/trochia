@@ -8,8 +8,9 @@ All options install the `trochia` command. `bus` is an optional short alias: `in
 it only when `command -v bus` finds nothing (or finds an older trochia); if another `bus` is on your
 PATH it prints a warning and skips it (`--force-alias` overrides, `--no-alias` never links it).
 
-Installing builds from source, so [Blood](https://github.com/anomalyco/blood#get-started) 0.0.23 or newer must be
-present. The result is a single binary, `~/.local/bin/trochia`, that does not need Blood to run.
+The default installer checks the latest stable GitHub release, verifies the binary and installs it
+at `~/.local/bin/trochia`. Optional skills and commands come from the same release tag.
+Only `--ref REF` and `--from DIR` build from source and require [Blood](https://github.com/anomalyco/blood#get-started) 0.0.23.
 
 | Method | Command |
 |---|---|
@@ -24,10 +25,10 @@ Re-running it upgrades in place and removes a Python version (0.6 or older). A r
 
 ## Update
 
-Run `trochia update --check` to compare the installed version with the latest stable GitHub
+For versions older than v0.10.0, rerun the installer once. Otherwise, run `trochia update --check` to compare the installed version with the latest stable GitHub
 release. Run `trochia update` to install it. This command only contacts GitHub on request.
 It needs `curl` and either `sha256sum` or `shasum`. The release provides binaries for
-macOS arm64 and Linux arm64 and x86-64. Linux builds use glibc.
+macOS arm64 and Linux arm64 and x86-64. Linux builds require glibc 2.38 or newer.
 
 The CLI reads the latest release's `SHA256SUMS` and downloads the matching versioned asset
 from that exact tag. It verifies the hash and version before replacing the running executable

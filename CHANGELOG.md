@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v0.10.1 - 2026-12-28
+
+- The installer now downloads the latest stable binary and verifies its checksum and version. Optional skills come from the same tag. Use `--ref` or `--from` to build from source.
+- The release verification workflow compares an upgrade from an older published binary with a clean install on each supported platform.
+
 ## v0.10.0 - 2026-12-28
 
 - Added `trochia update` and `trochia update --check`. The CLI downloads the latest stable binary for your machine, verifies its SHA-256 and version, and replaces the executable atomically.
