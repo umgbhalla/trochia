@@ -1,0 +1,104 @@
+namespace trochia
+
+priv const RELEASES: str = "https://github.com/umgbhalla/trochia/releases"
+
+priv struct Update {
+    version: str
+    file: str
+    digest: str
+}
+
+// Only canonical stable tags may become part of a download URL.
+priv fn version_parts(v: str) -> Option<Vec<i64>> {
+    let parts = v.split(".")
+    if parts.len() != 3 { return .None }
+    let out: Vec<i64> = []
+    for part in parts {
+        let n = try { std.text.parse_i64(part)? } catch { _ => return .None }
+        if n < 0 || "$n" != part { return .None }
+        out.push(n)
+    }
+    .Some(out)
+}
+
+priv fn newer(candidate: str, current: str) -> bool {
+    let .Some(a) = version_parts(candidate) else { return false }
+    let .Some(b) = version_parts(current) else { return false }
+    for i in 0..3 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+priv fn release_asset(manifest: str, target: str) -> Update fails { Error } {
+    let prefix = "trochia-v"
+    let suffix = "-$target"
+    let found: Option<Update> = .None
+    for line in manifest.lines() {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() != 2 { continue }
+        let file = fields[1]
+        if !file.starts_with(prefix) || !file.ends_with(suffix) || file.len() <= prefix.len() + suffix.len() { continue }
+        let v = file[prefix.len()..file.len() - suffix.len()]
+        if version_parts(v) is .None || fields[0].len() != 64 || found is .Some(_) {
+            fail .Failed { why: "invalid or duplicate stable release entry for $target" }
+        }
+        found = .Some(Update { version: v.clone(), file: file.clone(), digest: fields[0].clone() })
+    }
+    let .Some(asset) = found else { fail .Failed { why: "no stable release binary for $target" } }
+    asset
+}
+
+priv fn update_run(argv: Vec<str>) -> str needs { Sys } fails { Error } {
+    let done = run(argv, "", 120000)
+    if done.code != 0 { fail .Failed { why: "${argv[0]} failed (exit ${done.code}): ${done.err.trim()}" } }
+    done.out.trim()
+}
+
+priv fn download(path: str, dest: str) -> str needs { Sys } fails { Error } {
+    update_run(["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10",
+        "--max-time", "50", "--retry", "1", "-o", dest.clone(), "$RELEASES/$path"])?
+}
+
+// Stage next to the executable so rename is atomic, including for custom prefixes.
+priv fn install_update(asset: Update) needs { Sys } fails { Error } {
+    let exe = try { std.sys.Fs.resolve(std.sys.Process.self_path()?)? } catch { e => fail io(e) }
+    let tmp = update_run(["mktemp", join(parent_of(exe), ".trochia.XXXXXXXX")])?
+    defer { remove(tmp) }
+    let _ = download("download/v${asset.version}/${asset.file}", tmp)?
+    let checksum = if which("sha256sum") is .Some(_) { update_run(["sha256sum", tmp.clone()])? }
+        else { update_run(["shasum", "-a", "256", tmp.clone()])? }
+    if !checksum.starts_with("${asset.digest} ") { fail .Failed { why: "SHA-256 mismatch for ${asset.file}" } }
+    let _ = update_run(["chmod", "755", tmp.clone()])?
+    if update_run([tmp.clone(), "--version"])? != "$DISPLAY ${asset.version}" {
+        fail .Failed { why: "downloaded CLI did not report version ${asset.version}" }
+    }
+    try { std.sys.Fs.rename(tmp, exe)? } catch { e => fail io(e) }
+}
+
+pub fn update(check: bool) -> u8 needs { Sys } fails { Error } {
+    let system = update_run(["uname", "-sm"])?
+    let target = match system {
+        "Darwin arm64" => "macos-arm64",
+        "Linux x86_64" => "linux-x86_64",
+        "Linux aarch64" | "Linux arm64" => "linux-arm64",
+        _ => fail .Failed { why: "no release binary for $system" },
+    }
+    let asset = release_asset(download("latest/download/SHA256SUMS", "-")?, target)?
+    if !newer(asset.version, VERSION) {
+        say("$DISPLAY $VERSION is up to date (latest stable ${asset.version})")
+    } else if check {
+        say("$DISPLAY $VERSION -> ${asset.version} ($target). Run trochia update to install.")
+    } else {
+        install_update(asset)?
+        say("Updated $DISPLAY $VERSION -> ${asset.version} ($target). Reopen boards and restart daemons when jobs finish.")
+    }
+    0
+}
+
+test "stable versions compare numerically and exclude pre-releases" {
+    assert newer("0.10.0", "0.9.9")
+    assert !newer("0.9.12", "0.10.0")
+    assert !newer("1.0.0", "1.0.0")
+    for v in ["1.0.0-rc1", "01.2.3", "2.3", "2.3.4/other", "-1.2.3", "1.2.3.4"] {
+        assert version_parts(v) is .None
+    }
+}

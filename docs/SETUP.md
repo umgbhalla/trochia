@@ -20,7 +20,23 @@ present. The result is a single binary, `~/.local/bin/trochia`, that does not ne
 
 `install.sh` options: `--ref REF`, `--prefix DIR`, `--from LOCAL_CHECKOUT`, `--no-alias`,
 `--force-alias`, `--codex`, `--opencode`, `--pi`, `--no-cli`, `--uninstall` (env: `TROCHIA_REF`, `TROCHIA_PREFIX`, `TROCHIA_SRC`).
-Re-running it upgrades in place and removes a Python version (0.6 or older). A running daemon keeps the old version until `trochia stop`. Everything it installs is local files; nothing phones home.
+Re-running it upgrades in place and removes a Python version (0.6 or older). A running daemon keeps the old version until `trochia stop`. Normal bus operations stay local.
+
+## Update
+
+Run `trochia update --check` to compare the installed version with the latest stable GitHub
+release. Run `trochia update` to install it. This command only contacts GitHub on request.
+It needs `curl` and either `sha256sum` or `shasum`. The release provides binaries for
+macOS arm64 and Linux arm64 and x86-64. Linux builds use glibc.
+
+The CLI reads the latest release's `SHA256SUMS` and downloads the matching versioned asset
+from that exact tag. It verifies the hash and version before replacing the running executable
+in its own directory. A mismatch leaves your installation in place. The command never downgrades.
+It preserves the `bus` symlink, skills, settings and local databases.
+
+Reopen boards to load the new version. Check `trochia runs` and coordinate with other agents
+before stopping a shared daemon. After jobs finish, run `trochia stop` and then `trochia whoami`
+in each project that needs a new daemon. Check the running version with `trochia ping`.
 
 ## Agent integration
 

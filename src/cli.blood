@@ -70,6 +70,8 @@ priv fn commands() -> Vec<Spec> {
             opts: [Opt { flags: "--rex --mux", key: "mux", help: "host the daemon in a Rex window \"bus:<repo>\" with a tail pane" }] },
         Spec { name: "stop", help: "stop the daemon", pos: [], opts: [] },
         Spec { name: "ping", help: "daemon status", pos: [], opts: [] },
+        Spec { name: "update", help: "install the latest stable GitHub release for this machine", pos: [],
+            opts: [Opt { flags: "--check", key: "check", help: "show the available version without installing" }] },
         Spec { name: "config", help: "show the resolved configuration", pos: [], opts: [] },
         Spec { name: "init", help: "create the state dir, git-ignore it, optionally write a config file", pos: [],
             opts: [Opt { flags: "--config", key: "config", kind: "opt", meta: "{toml,json}", help: "also write .trochia.toml (or .trochia.json)" }] },
@@ -770,6 +772,7 @@ priv fn flags_of(a: Args) -> Flags {
 }
 
 priv fn run_parsed(a: Args) -> u8 needs { Sys } fails { Error } {
+    if a.cmd == "update" { return update(a.has("check"))? }
     let c = resolve(flags_of(a))?
     dispatch(c, a, flags_of(a))?
 }

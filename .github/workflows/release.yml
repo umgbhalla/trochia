@@ -6,6 +6,7 @@ permissions:
 
 jobs:
   build:
+    name: Build ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
@@ -51,7 +52,7 @@ jobs:
           version=$(sed -n 's/.*version: "\([^"]*\)".*/\1/p' package.blood)
           test "$(./trochia --version)" = "trochiá $version"
           tests/codex-queue.sh
-          if [ -x tests/update.sh ]; then tests/update.sh; fi
+          tests/update.sh
           mkdir dist
           cp trochia "dist/trochia-v$version-$TARGET"
           cd dist

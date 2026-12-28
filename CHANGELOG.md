@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v0.10.0 - 2026-12-28
+
+- Added `trochia update` and `trochia update --check`. The CLI downloads the latest stable binary for your machine, verifies its SHA-256 and version, and replaces the executable atomically.
+- GitHub Actions builds release binaries for macOS arm64, Linux arm64 and Linux x86-64.
+
 - Codex nudges use `codex queue --thread UUID --resume` without a Rex pane. `trochia nudge status` shows the delivery transport. Explicit opt-outs apply in `all` mode too.
 - A delivery receipt cannot trigger another nudge. Reading during delivery no longer discards the next batch.
 - The board aligns message text and recipients, adds space above and below the preview, and pulses the live Following dot.

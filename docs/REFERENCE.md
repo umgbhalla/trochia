@@ -59,6 +59,7 @@ Global flags: `--me NAME` (act as NAME for this command), `--rename` (with `--me
 | Command | Effect |
 |---|---|
 | `trochia` / `trochia board [--all]` | open the interactive project board or a combined read-only view |
+| `trochia update [--check]` | install the latest stable GitHub release for this machine, or check without installing |
 | `trochia init [--config [toml\|json]]` | create the state dir, add it to `.gitignore`, optionally write `.trochia.toml` / `.trochia.json` |
 | `trochia serve [--rex]` | run the daemon in the foreground (normally auto-started); `--rex`: in a labeled Rex window with a tail pane |
 | `trochia stop` / `trochia ping` | stop the daemon / show its status |
