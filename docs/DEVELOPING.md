@@ -66,7 +66,9 @@ Short functions, plain names, a comment only for a reason the code cannot show. 
 3. In a new directory, collect the files and check them. Use the exact commit from step 2.
 
 ```sh
-gh run download "$run" --dir "$dir" --repo umgbhalla/trochia --pattern '*' --merge
+for target in macos-arm64 linux-arm64 linux-x86_64; do
+  gh run download "$run" --dir "$dir" --repo umgbhalla/trochia --name "$target"
+done
 cd "$dir"
 cat macos-arm64.sha256 linux-arm64.sha256 linux-x86_64.sha256 > SHA256SUMS
 shasum -a 256 -c SHA256SUMS
