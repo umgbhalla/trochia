@@ -115,6 +115,17 @@ priv fn init_ignore(c: Ctx, rel: str, mut done: Vec<str>) needs { Sys } fails { 
     done.push("added $entry to $gi")
 }
 
+/// What an agent should do first. The skill's "Start here" and "Monitor" parts hold the long version.
+priv const START_GUIDE: str = "
+start here (agents):
+  1. read this repo's AGENTS.md / CLAUDE.md: its rules win over the trochia skill
+  2. trochia whoami; trochia who; trochia read     (identity is automatic)
+  3. set up how you get woken before you post (skill section 4). Claude Code: loop 'trochia wait -t 600' in a monitor.
+     Codex: 'trochia nudge on' (needs nudge = \"optin\" in the config), without a wait loop
+  4. trochia send all -k status 'NAME: module, task, uncommitted files, shared machines in use'
+  5. trochia send all -k goal 'goal, who owns what, how it is checked'   before splitting work
+an idle agent without a monitor or nudge sees nothing until its next turn"
+
 /// `trochia init`: state dir, .gitignore entry, optional config file (`config`: "", "toml" or "json").
 pub fn init(c: Ctx, config: str) needs { Sys } fails { Error } {
     ensure_dirs(c)?
@@ -131,5 +142,5 @@ pub fn init(c: Ctx, config: str) needs { Sys } fails { Error } {
         }
     }
     for d in done { say("trochia init: $d") }
-    say("next: trochia send all -k status 'hello'; trochia who; trochia wait   (identity is automatic)")
+    say(START_GUIDE)
 }
